@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="description" content="Topswops の反転操作・反転枚数・固定点を可視化するシミュレータ。">
+  <meta name="description" content="Topswops の反転操作・反転枚数・固定点を可視化し、最適性を判定するシミュレータ。">
   <meta http-equiv="Content-Security-Policy"
     content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'">
   <title>Topswops — 反転シミュレータ</title>
@@ -33,6 +33,15 @@
           <small>総反転回数</small><strong id="total">—</strong>
         </div>
       </div>
+    </section>
+
+    <section class="optimality" aria-label="初期順列の最適性" aria-live="polite" aria-atomic="true">
+      <div class="optimality-summary">
+        <span class="optimality-label">初期順列の最適性</span>
+        <strong id="optimalityStatus" class="optimality-status" data-state="pending">未計算</strong>
+      </div>
+      <p id="optimalityDetail" class="optimality-detail">計算終了後に判定します。</p>
+      <a href="https://oeis.org/A000375" target="_blank" rel="noopener noreferrer">最大値の出典 ↗</a>
     </section>
 
     <div class="layout">
@@ -98,7 +107,7 @@
             <input class="count" id="nInput" type="number" min="1" max="512" step="1" required value="50">
             <button class="btn primary" type="submit">生成</button>
           </div>
-          <p class="hint">指定した枚数の高スコア例を読み込みます。</p>
+          <p class="hint">指定した枚数の高スコア例を読み込みます（21枚以下は最適解）。</p>
         </form>
         <hr class="divider">
         <form id="manualForm">

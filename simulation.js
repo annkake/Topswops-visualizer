@@ -48,8 +48,8 @@ export function parsePermutation(input) {
   return deck;
 }
 
-/** Select the best known seed that fits, then lift it to n cards. */
-export function generateDeck(n) {
+/** Select the bundled seed with the highest score after lifting to n cards. */
+function bestSeedForSize(n) {
   if (!Number.isInteger(n) || n < 1 || n > MAX_CARDS) {
     throw new Error('カード枚数は1〜512の整数を指定してください。');
   }
@@ -59,7 +59,18 @@ export function generateDeck(n) {
       best = seed;
     }
   }
-  const deck = best.deck.slice();
+  return best;
+}
+
+/** Achievable score, not a claim about the global record. */
+export function bundledReferenceScore(n) {
+  const seed = bestSeedForSize(n);
+  return seed.score + n - seed.deck.length;
+}
+
+/** Lift a bundled seed by appending and reversing one card at a time. */
+export function generateDeck(n) {
+  const deck = bestSeedForSize(n).deck.slice();
   for (let k = deck.length + 1; k <= n; k++) {
     deck.push(k);
     flip(deck, k);

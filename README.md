@@ -1,6 +1,6 @@
 # Topswops Visualizer
 
-Topswops の反転操作・反転枚数・固定点を可視化する Web アプリです。
+Topswops の反転操作・反転枚数・固定点を可視化し、初期順列の最適性を判定する Web アプリです。
 
 ## ルール
 
@@ -17,6 +17,14 @@ Topswops の反転操作・反転枚数・固定点を可視化する Web アプ
 - 長時間の計算は「計算をキャンセル」で停止できる。
 
 反転回数に固定の上限はありません。ただし、計算時間とメモリ消費は手数に応じて増加します。入力は最大4,096文字です。
+
+## 最適性の判定
+
+- N ≤ 21：OEIS A000375 および公開された探索結果の確定最大値と比較する。
+- N ≥ 22：収録済み候補から構成できる最高スコア（下界）と比較する。それより小さいスコアは非最適、同点以上は原則として最適性未確定と表示する。
+- N ≥ 22 でも初期順列に2番目以降の固定点があれば非最適と判定できる。位置 i の値が i（i ≥ 2）なら、先頭 i 枚を反転した順列から元の順列へ1手で遷移できるため。
+
+判定対象は再生中の状態ではなく初期順列。参照値の確認日は2026-12-04。収録例は世界記録を保証せず、オンラインで記録を取得する機能もありません。確定最大値との矛盾はエラーとして扱います。
 
 ## ローカルで実行
 
@@ -46,6 +54,7 @@ g++ -O3 -std=c++17 topswops.cpp -o topswops
 | `app.js` | UI、再生操作、描画 |
 | `charts.js` | グラフの集計・描画 |
 | `simulation.js` | 順列の検証、生成、反転計算、履歴管理 |
+| `optimality.js` | 確定最大値・最適性判定 |
 | `seeds.js` | 初期順列の候補データ |
 | `topswops.cpp` | C++ 探索プログラム |
 | `tests/` | 計算ロジックのテスト |
@@ -58,7 +67,9 @@ Node.js 22 などで `npm test` を実行します。依存パッケージのイ
 
 ## 参考資料
 
+- [OEIS A000375 — Topswops の最大反転回数](https://oeis.org/A000375)
+- [Kimura et al. — Maximum Number of Steps of Topswops on 18 and 19 Cards](https://arxiv.org/abs/2103.08346)
 - [AZsPCs — Topswops Final Report](https://azspcs.com/Contest/Cards/FinalReport)
-- [Ben Chaffin — Topswops](https://benchaffin.com/topswops/topswops.html)
+- [Ben Chaffin — Longest Topswops decks for sizes 20 and 21 (2026-04-14)](https://benchaffin.com/topswops/topswops.html)
 
 初期順列の候補には公開解とその派生を使用しています。

@@ -1,4 +1,5 @@
 import { countFixedPoints, isFixedPoint, flip, generateDeck, parsePermutation, simulate } from './simulation.js';
+import { assessOptimality } from './optimality.js';
 import { buildChartBars, drawChart, markerColumn } from './charts.js';
 
 const byId = id => document.getElementById(id);
@@ -7,7 +8,7 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const ui = Object.fromEntries([
   'deck', 'chart', 'fixedChart', 'fixedRead', 'fixedScale', 'next', 'stepRead', 'seek', 'first', 'prev', 'nextStep',
   'last', 'play', 'speed', 'cancelCalc', 'total', 'endTick', 'error', 'status',
-  'progress', 'perm', 'nInput', 'nStat', 'copy', 'demo', 'genForm', 'manualForm',
+  'optimalityStatus', 'optimalityDetail', 'progress', 'perm', 'nInput', 'nStat', 'copy', 'demo', 'genForm', 'manualForm',
 ].map(id => [id, byId(id)]));
 
 // A new calculation invalidates the previous task. Only completed histories
@@ -154,6 +155,36 @@ function togglePlayback() {
   animationFrame = requestAnimationFrame(tick);
 }
 
+function setOptimalityStatus(state, label, detail) {
+  ui.optimalityStatus.dataset.state = state;
+  ui.optimalityStatus.textContent = label;
+  ui.optimalityDetail.textContent = detail;
+}
+
+function renderOptimality() {
+  const score = history.length;
+  const { status, reason, exact, reference } = assessOptimality(initialDeck, score);
+  const labels = {
+    optimal: '最適解',
+    nonoptimal: '最適解ではない',
+    unknown: '最適性未確定',
+    inconsistent: '判定エラー',
+  };
+  const gap = reference - score;
+  const comparison = gap > 0 ? `（あと${format(gap)}手で同点）`
+    : gap < 0 ? `（${format(-gap)}手上回る）` : '（同点）';
+  const benchmark = `${exact ? '確定最大値' : '収録例の最高スコア'}：${format(reference)}手${comparison}。`;
+  let explanation = '';
+  if (reason === 'fixed-point') {
+    explanation = '初期順列に2番目以降の固定点があり、1手長い順列を構成できます。';
+  } else if (reason === 'above-exact') {
+    explanation = '確定値と矛盾しています。計算結果・参照データを確認してください。';
+  } else if (!exact) {
+    explanation = '真の最大値は未確定。収録例は世界記録を保証しません。';
+  }
+  setOptimalityStatus(status, labels[status], benchmark + explanation);
+}
+
 function showCalculationControls(active) {
   ui.cancelCalc.hidden = ui.progress.hidden = !active;
 }
@@ -164,6 +195,7 @@ function cancelCalculation() {
   calculation = null;
   showCalculationControls(false);
   ui.total.textContent = ui.endTick.textContent = '—';
+  setOptimalityStatus('pending', '未判定', '計算がキャンセルされました。');
   ui.error.textContent = ui.status.textContent = '計算をキャンセルしました。順列を指定して再計算できます。';
   render();
 }
@@ -183,6 +215,7 @@ async function loadDeck(deck) {
   ui.nInput.value = String(deck.length);
   ui.nStat.textContent = format(deck.length);
   ui.total.textContent = ui.endTick.textContent = '…';
+  setOptimalityStatus('pending', '計算中', '計算終了後に判定します。');
   ui.seek.max = '0';
   ui.error.textContent = '';
   ui.copy.textContent = '初期列をコピー';
@@ -200,11 +233,13 @@ async function loadDeck(deck) {
     history = result;
     ui.total.textContent = ui.endTick.textContent = format(history.length);
     ui.seek.max = String(history.length);
+    renderOptimality();
     ui.status.textContent = `${deck.length}枚、全${history.length}手`;
   } catch (error) {
     if (calculation !== controller) return;
     history = null;
     ui.total.textContent = ui.endTick.textContent = '—';
+    setOptimalityStatus('pending', '未判定', '計算を完了できませんでした。');
     ui.error.textContent = ui.status.textContent = '計算を完了できませんでした。順列を変更して再試行してください。';
     console.error('Topswops simulation failed:', error);
   } finally {
