@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseRecords, buildRecordSeries, EXACT_MAXIMA } from '../records.js';
-import { nearestRecordN, referenceScores, recordAxisMaximum, recordTicks, PHI } from '../charts.js';
+import { parseRecords, buildRecordSeries, EXACT_MAXIMA } from '../web/records.js';
+import { nearestRecordN, referenceScores, recordAxisMaximum, recordTicks, PHI } from '../web/charts.js';
 
 const text = readFileSync(new URL('../records.tsv', import.meta.url), 'utf8');
 const table = parseRecords(text);

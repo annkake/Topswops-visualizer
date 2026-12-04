@@ -29,14 +29,13 @@ http://localhost:8000 を開きます。HTMLの直接起動は非対応。GitHub
 `records.tsv` が公開記録の正本です。N=1〜512 の各行に N、スコア、順列を保存します。登録記録は世界記録を保証しません。
 
 ```sh
-g++ -O3 -std=c++17 -Wall -Wextra -Wpedantic topswops.cpp -o topswops
-g++ -O3 -std=c++17 -Wall -Wextra -Wpedantic chain_seeds.cpp -o chain_seeds
+make -j2 # WSL/Linux: work/bin/ にビルド
 python3 search.py 50 --beam-width 1800 --rounds 160
 # 無期限探索の場合（Ctrl+C で探索を終了して結合へ）
-python3 search.py 50 --beam-width 1800 --forever --checkpoint best50.txt
+python3 search.py 50 --beam-width 1800 --forever
 ```
 
-`search.py` はビーム探索終了後、最終順列を再計算して記録に取り込み、lift を伝播し、続いて `chain_seeds` で全Nの結合探索を1回実行します。結合には1枚追加、論文の8枚追加テンプレート、終了状態への適応、3枚追加全探索を使用します。結合結果も全件再検証し、記録が悪化しない場合だけ原子的に更新します。結合に失敗した場合も、先に保存したビーム探索結果は残ります。結合では全512件を再生・検証するため、記録の手数が大きくなると終了後の処理にも時間がかかります。探索中の最初の Ctrl+C は探索の正常終了を要求します（POSIX/WSL）；結合中の Ctrl+C は結合を中止します。別の探索と同じチェックポイントを共有しないでください。`--records PATH`、`--initial FILE`、`--seed S`、`--nodes B`、`--checkpoint FILE` に対応します。自動連携は `search.py` 経由で行い、従来の `./topswops` 単体実行は変更していません。
+`search.py` はビーム探索終了後、最終順列を再計算して記録に取り込み、lift を伝播し、続いて `chain_seeds` で全Nの結合探索を1回実行します。結合には1枚追加、論文の8枚追加テンプレート、終了状態への適応、3枚追加全探索を使用します。結合結果も全件再検証し、記録が悪化しない場合だけ原子的に更新します。結合に失敗した場合も、先に保存したビーム探索結果は残ります。結合では全512件を再生・検証するため、記録の手数が大きくなると終了後の処理にも時間がかかります。探索中の最初の Ctrl+C は探索の正常終了を要求します（POSIX/WSL）；結合中の Ctrl+C は結合を中止します。別の探索と同じチェックポイントを共有しないでください。`--records PATH`、`--initial FILE`、`--seed S`、`--nodes B`、`--checkpoint FILE` に対応します。自動連携は `search.py` 経由で行い、単体実行は `./work/bin/topswops` に変更しました。
 
 探索プログラムは作業ディレクトリの `records.tsv` を読み込み、指定Nの登録順列を探索候補に加えます。既存の探索手法と追加の探索候補も維持しています。`--records PATH` で別の表を指定できます。`--initial FILE` で任意の順列も指定できます。チェックポイントは順列だけのテキストファイルで、正本とは別のパスを指定してください。同じチェックポイントを複数プロセスで使わないでください。
 
@@ -44,7 +43,8 @@ python3 search.py 50 --beam-width 1800 --forever --checkpoint best50.txt
 
 ```sh
 python3 records.py import best50.txt best51.txt
-python3 records.py show 50 > initial50.txt
+mkdir -p work/inputs
+python3 records.py show 50 > work/inputs/initial50.txt
 ```
 
 小さいNの改善は、先頭に N+1 を置き元の順列を逆順にする持ち上げによって、より大きいNにも改善がある場合に伝播します。同点の順列は従来のものを維持します。表は全件検証後、排他ロックを取得した更新処理で原子的に置換します。強制終了で `records.tsv.lock` が残った場合は、更新中のプロセスがないことを確認してから削除してください。探索・更新は信頼できるローカル作業ディレクトリで実行してください。
@@ -75,18 +75,73 @@ N≤50 は従来の10列表示、N≥51 は画面幅に合わせて列数を増�
 
 ## 構成・テスト
 
-- `index.html` / `styles.css`：画面とスタイル
-- `app.js` / `charts.js`：UI・グラフ
-- `simulation.js`：シミュレーション・固定点・履歴管理
-- `records.js`：記録読み込み・最適性判定
-- `records.tsv` / `records.py`：公開記録と検証・更新CLI
-- `topswops.cpp`：探索プログラム
-- `chain_seeds.cpp`：終了状態を利用する結合探索
-- `search.py`：探索終了後の検証・記録更新・結合探索を連携
+```text
+.
+├── index.html          # 公開サイトの入口（URLを維持）
+├── records.tsv         # 唯一の正式な記録表（既存ファイルを維持）
+├── search.py           # 探索用CLIの入口
+├── records.py          # 記録管理CLIの入口
+├── Makefile
+├── package.json
+├── README.md
+├── web/                # JS・CSS
+├── solver/             # C++探索・結合探索
+├── tools/              # Python CLIの実装
+├── tests/              # 自動テスト
+└── work/               # ローカル専用、Git対象外、自動生成
+    ├── bin/            # コンパイル済み実行ファイル
+    ├── checkpoints/    # 中断・失敗時の復旧用（表ごと・Nごと）
+    ├── inputs/         # 任意の初期順列（必要時に手動作成）
+    └── legacy/         # 古いbest*.txtの退避先（必要時に手動作成）
+```
+
+### チェックポイントの管理
+
+`--checkpoint` を省略すると `work/checkpoints/<記録表パスの識別子>/N50.txt` などに途中の最高記録を原子的に保存します。同じ表とNで再実行すれば前回失敗・中断時の順列も探索候補になります。ビーム探索・記録取り込み・結合探索がすべて成功したら、自動ファイルは削除します。失敗時は残し、指定した `--checkpoint FILE` は成功時も残します。チェックポイント単位の排他ロックを使用します。異なるNの並列探索は可能ですが、同じ記録表の更新は競合時に失敗する設計なので通常は逐次実行してください。強制終了後にロックが残った場合は、関連する探索・更新プロセスがすべて停止したことを確認してから、該当する `.lock` だけを削除してください。自動保存がまだ正本に反映されていない可能性があるため、`work/` 全体を安易に削除しないでください。
+
+### 旧版からの移行（WSL/Linux）
+
+すべての探索・更新を終了してから、旧リポジトリで `cp records.tsv ../records-before-layout.tsv` として記録表をバックアップします。配布ZIPをリポジトリのルートに展開します。ZIPは `records.tsv` を含まないため、既存の記録表をそのまま使います。旧版の次のファイルは移動先があるため、旧コピーだけを削除できます（独自の変更がある場合は先に移植してください）。
 
 ```sh
-npm test
-python3 -m unittest discover -s tests -p 'test_*.py'
+# 新ファイルを展開したことを確認してから実行
+rm -f -- app.js bootstrap.js charts.js records.js simulation.js styles.css topswops.cpp chain_seeds.cpp
+make -j2
+python3 records.py check
+```
+
+古い `best*.txt` がある場合は、以下を実行して全件を検証・取り込みしてから退避します（bash）。一つでも不正なファイルがあれば取り込み全体が失敗し、退避は行いません。重複名の退避ファイルは上書きしません。
+
+```bash
+(
+    shopt -s nullglob
+    files=(best*.txt)
+    if (( ${#files[@]} )); then
+        python3 records.py import "${files[@]}" &&
+        mkdir -p work/legacy &&
+        mv -n -- "${files[@]}" work/legacy/
+    fi
+)
+```
+
+古い実行ファイル `topswops` と `chain_seeds` は新しいビルドの成功後に不要なら削除できます。`records.tsv` は削除しないでください。GitHub Pages は従来のルート公開設定のままで、`work/` はコミットしません。既に追跡済みのローカル生成物は `.gitignore` だけでは追跡解除されないので、`git status` を確認してください。
+
+### 全Nを順に探索する例（各180秒）
+
+```bash
+for n in $(seq 22 512); do
+    echo "========== N=$n =========="
+    timeout --foreground --preserve-status --signal=INT 180s \
+        python3 search.py "$n" --forever --beam-width 1800 || break
+done
+```
+
+終了後の結合探索・検証時間は180秒に含まれません。外部から強制終了させる場合は正本への取り込み前の途中保存が残る場合があります。
+
+### テスト
+
+```sh
+make test
 python3 records.py check
 ```
 

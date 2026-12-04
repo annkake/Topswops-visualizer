@@ -1,4 +1,4 @@
-import { MAX_CARDS, validateDeck, isFixedPoint } from './simulation.js?v=20261204-tabs1';
+import { MAX_CARDS, validateDeck, isFixedPoint } from './simulation.js?v=20261205-layout1';
 
 // Verified exact values through N=21, as reported in the previous release.
 // Sources: https://oeis.org/A000375 and https://benchaffin.com/topswops/topswops.html
@@ -29,7 +29,7 @@ export async function loadRecords() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
-    const response = await fetch(new URL('./records.tsv', import.meta.url), {
+    const response = await fetch(new URL('../records.tsv', import.meta.url), {
       cache: 'no-store', redirect: 'error', signal: controller.signal,
     });
     if (!response.ok) throw new Error(`records.tsv の取得に失敗しました（HTTP ${response.status}）。`);

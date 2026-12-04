@@ -1,6 +1,6 @@
-import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261204-tabs1';
-import { loadRecords, assessOptimality, buildRecordSeries } from './records.js?v=20261204-tabs1';
-import { buildBars, drawChart, drawRecordsChart, nearestRecordN } from './charts.js?v=20261204-tabs1';
+import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261205-layout1';
+import { loadRecords, assessOptimality, buildRecordSeries } from './records.js?v=20261205-layout1';
+import { buildBars, drawChart, drawRecordsChart, nearestRecordN } from './charts.js?v=20261205-layout1';
 
 const $ = id => document.getElementById(id);
 const format = n => n.toLocaleString('ja-JP');

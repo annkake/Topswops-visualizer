@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseRecords, assessOptimality } from '../records.js';
-import { simulate, flip, countFixedPoints, parsePermutation, SimulationHistory } from '../simulation.js';
-import { buildBars } from '../charts.js';
+import { parseRecords, assessOptimality } from '../web/records.js';
+import { simulate, flip, countFixedPoints, parsePermutation, SimulationHistory } from '../web/simulation.js';
+import { buildBars } from '../web/charts.js';
 const text = readFileSync(new URL('../records.tsv', import.meta.url), 'utf8');
 const table = parseRecords(text);
 
