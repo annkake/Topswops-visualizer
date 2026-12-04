@@ -1,4 +1,4 @@
-import { MAX_CARDS, validateDeck, isFixedPoint } from './simulation.js';
+import { MAX_CARDS, validateDeck, isFixedPoint } from './simulation.js?v=20261204-fix1';
 
 // Verified exact values through N=21, as reported in the previous release.
 // Sources: https://oeis.org/A000375 and https://benchaffin.com/topswops/topswops.html
@@ -26,10 +26,23 @@ export function parseRecords(text) {
 }
 
 export async function loadRecords() {
-  // Same-origin data, never evaluated as code. A stale cached table is not used.
-  const response = await fetch(new URL('./records.tsv', import.meta.url), { cache: 'no-cache', redirect: 'error' });
-  if (!response.ok) throw new Error(`記録ファイルを取得できませんでした（HTTP ${response.status}）。`);
-  return parseRecords(await response.text());
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(new URL('./records.tsv', import.meta.url), {
+      cache: 'no-store', redirect: 'error', signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`records.tsv の取得に失敗しました（HTTP ${response.status}）。`);
+    const text = await response.text();
+    if (/^\s*<(?:!doctype|html)/iu.test(text)) throw new Error('records.tsv の代わりに HTML が返されました。公開先のファイル配置を確認してください。');
+    return parseRecords(text.replace(/^\uFEFF/u, ''));
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('records.tsv の取得がタイムアウトしました。');
+    if (error instanceof TypeError) throw new Error('records.tsv を取得できません。通信・公開先・リダイレクト設定を確認してください。', { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export function assessOptimality(deck, score, record) {

@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
 <title>Topswops — 反転シミュレータ</title>
-<link rel="stylesheet" href="styles.css">
-<script type="module" src="app.js"></script>
+<link rel="stylesheet" href="styles.css?v=20261204-fix1">
+<script defer src="bootstrap.js?v=20261204-fix1"></script>
 </head>
 <body>
 <main class="wrap">
@@ -19,6 +19,7 @@
   <div><h1>Topswops</h1><p>先頭が <i>k</i> なら先頭 <i>k</i> 枚を反転。<b>1</b> が先頭に来るまでの反転回数がスコアです。</p></div>
   <div class="stats"><div class="stat"><small>カード枚数</small><strong id="nStat">—</strong></div><div class="stat"><small>総反転回数</small><strong id="total">—</strong></div></div>
 </section>
+<p id="startupStatus" class="startup-status" role="status">起動中です。表示が変わらない場合は JavaScript ファイルの配置を確認し、Ctrl+F5 で再読み込みしてください。</p>
 <section class="optimality" aria-label="初期順列の最適性" aria-live="polite">
   <div>初期順列の最適性 <strong id="optimalityStatus">記録を読み込み中</strong></div>
   <p id="optimalityDetail">読み込みに失敗した場合はページを再読み込みしてください。</p>
@@ -51,6 +52,9 @@
     <span><i class="quadratic-line"></i>N²（下界のオーダー）</span>
     <span><i class="exponential-line"></i>φᴺ（上界のオーダー）</span>
   </div>
+  <p id="recordsLoadStatus" class="hint" role="status">記録ファイルを読み込み中…</p>
+  <button id="retryRecords" class="btn" type="button" hidden>記録を再取得</button>
+  <p id="recordsChartError" class="message" role="alert" hidden></p>
   <div class="records-chart">
     <canvas id="recordsChart" role="img" aria-label="横軸はカード枚数N、縦軸は登録最高スコアと比較曲線N²・φᴺ。オレンジ色が現在表示中のN、黒色がカーソル位置です。"></canvas>
   </div>

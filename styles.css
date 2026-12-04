@@ -718,3 +718,7 @@ summary {
 .records-legend .exponential-line { border-color: #a05b26; border-top-style: dotted; }
 .records-chart canvas { height: 280px; cursor: crosshair; }
 @media (max-width: 760px) { .records-chart canvas { height: 220px; } }
+
+/* Startup and record-load diagnostics */
+.startup-status { margin: 0 0 12px; color: #9c371c; font-size: 13px; }
+#retryRecords { margin: 8px 0; }

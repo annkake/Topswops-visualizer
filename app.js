@@ -1,6 +1,6 @@
-import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js';
-import { loadRecords, assessOptimality, buildRecordSeries } from './records.js';
-import { buildBars, drawChart, drawRecordsChart, nearestRecordN, referenceScores } from './charts.js';
+import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261204-fix1';
+import { loadRecords, assessOptimality, buildRecordSeries } from './records.js?v=20261204-fix1';
+import { buildBars, drawChart, drawRecordsChart, nearestRecordN, referenceScores } from './charts.js?v=20261204-fix1';
 
 const $ = id => document.getElementById(id);
 const format = n => n.toLocaleString('ja-JP');
@@ -52,14 +52,27 @@ function renderRecordSummary() {
 }
 
 function renderRecordsOverview() {
-  renderRecordSummary();
-  if (!recordSeries) return;
-  drawRecordsChart($('recordsChart'), recordSeries, {
-    selectedN: initial.length || null,
-    focusN: recordFocusN(),
-    scaleMode: recordsScaleMode(),
-    full: $('recordsExtent').value === 'full',
-  });
+  const errorArea = $('recordsChartError');
+  try {
+    renderRecordSummary();
+    if (!recordSeries) return;
+    const result = drawRecordsChart($('recordsChart'), recordSeries, {
+      selectedN: initial.length || null,
+      focusN: recordFocusN(),
+      scaleMode: recordsScaleMode(),
+      full: $('recordsExtent').value === 'full',
+    });
+    if (!result) {
+      errorArea.textContent = 'グラフを描画できませんでした。順列の生成・再生は利用できます。';
+      errorArea.hidden = false;
+      return;
+    }
+    errorArea.hidden = true;
+  } catch (error) {
+    errorArea.textContent = 'グラフを描画できませんでした。順列の生成・再生は利用できます。';
+    errorArea.hidden = false;
+    console.error('Records chart failed:', error);
+  }
 }
 
 function showOptimality() {
@@ -284,20 +297,39 @@ document.addEventListener('keydown', event => {
   if (event.code === 'Space') { event.preventDefault(); togglePlayback(); }
 });
 
-async function initialize() {
-  render();
+async function refreshRecords() {
+  const retry = $('retryRecords');
+  const loadStatus = $('recordsLoadStatus');
+  retry.disabled = true;
+  retry.hidden = true;
+  loadStatus.hidden = false;
+  loadStatus.textContent = '記録ファイルを読み込み中…';
+  recordsError = '';
   try {
     records = await loadRecords();
-    recordSeries = buildRecordSeries(records);
-    $('generate').disabled = false;
-    renderRecordsOverview();
-    if (!initial.length) await loadDeck(records.get(50).deck);
-    else if (history) showOptimality();
   } catch (error) {
     recordsError = error.message;
-    renderRecordsOverview();
+    loadStatus.textContent = `記録取得エラー：${recordsError} 正しい records.tsv を配置して再取得してください。`;
+    retry.hidden = false;
+    retry.disabled = false;
     if (history) showOptimality();
-    else if (!task && !initial.length) status('error', '記録読み込み失敗', `${recordsError} HTTP経由で開き、records.tsv が配置されているか確認してください。`);
+    else if (!task && !initial.length) status('error', '記録読み込み失敗', recordsError);
+    renderRecordsOverview();
+    console.error('Records load failed:', error);
+    return;
   }
+  // Generation depends on validated data, not successful chart rendering.
+  recordSeries = buildRecordSeries(records);
+  $('generate').disabled = false;
+  loadStatus.hidden = true;
+  retry.disabled = false;
+  renderRecordsOverview();
+  if (!initial.length) await loadDeck(records.get(Number($('nInput').value))?.deck ?? records.get(50).deck);
+  else if (history) showOptimality();
 }
-void initialize();
+
+export async function initialize() {
+  $('retryRecords').addEventListener('click', () => void refreshRecords());
+  render();
+  await refreshRecords();
+}
