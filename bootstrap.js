@@ -2,7 +2,7 @@
 (async () => {
   const startup = document.getElementById('startupStatus');
   try {
-    const app = await import('./app.js?v=20261204-fix1');
+    const app = await import('./app.js?v=20261204-compact1');
     await app.initialize();
     startup.hidden = true;
   } catch (error) {

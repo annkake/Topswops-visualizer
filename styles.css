@@ -722,3 +722,50 @@ summary {
 /* Startup and record-load diagnostics */
 .startup-status { margin: 0 0 12px; color: #9c371c; font-size: 13px; }
 #retryRecords { margin: 8px 0; }
+
+
+/* Bound the board height independently of the number of cards. */
+.deck-viewport {
+  min-width: 0;
+  max-height: 360px;
+  overflow: auto;
+  overflow-anchor: none;
+  padding: 2px 2px 5px;
+  scrollbar-color: #9cb5a8 #22483d;
+}
+.deck-viewport:focus-visible {
+  outline: 2px solid #ffe1c5;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.deck-viewport.compact {
+  max-height: clamp(160px, 42vh, 320px);
+}
+.deck-viewport.compact .deck {
+  grid-template-columns: repeat(auto-fill, minmax(33px, 1fr));
+  gap: 4px;
+}
+.deck-viewport.compact .card {
+  height: 29px;
+  font-size: 14px;
+  border-radius: 3px;
+}
+.deck-viewport.compact .card.lead::after {
+  bottom: 3px;
+  width: 9px;
+}
+.deck-viewport.compact .card.fixed::before {
+  top: 2px;
+  right: 2px;
+  width: 3px;
+  height: 3px;
+}
+.deck-note {
+  margin-top: 7px;
+  color: #d9e3da;
+  font-size: 11px;
+}
+@media (max-width: 760px) {
+  .deck-viewport { max-height: 300px; }
+  .deck-viewport.compact { max-height: clamp(160px, 36vh, 250px); }
+}

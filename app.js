@@ -1,10 +1,11 @@
-import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261204-fix1';
-import { loadRecords, assessOptimality, buildRecordSeries } from './records.js?v=20261204-fix1';
-import { buildBars, drawChart, drawRecordsChart, nearestRecordN, referenceScores } from './charts.js?v=20261204-fix1';
+import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261204-compact1';
+import { loadRecords, assessOptimality, buildRecordSeries } from './records.js?v=20261204-compact1';
+import { buildBars, drawChart, drawRecordsChart, nearestRecordN, referenceScores } from './charts.js?v=20261204-compact1';
 
 const $ = id => document.getElementById(id);
 const format = n => n.toLocaleString('ja-JP');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const COMPACT_DECK_THRESHOLD = 50;
 let records = null;
 let recordSeries = null;
 let recordsError = '';
@@ -101,7 +102,8 @@ function stop() {
 
 function renderDeck(animate) {
   const area = $('deck'), positions = new Map();
-  if (animate && !reducedMotion.matches) {
+  // Avoid hundreds of per-card layout reads and animations in dense mode.
+  if (animate && deck.length <= COMPACT_DECK_THRESHOLD && !reducedMotion.matches) {
     for (const node of area.children) {
       for (const animation of node.getAnimations()) animation.cancel();
       positions.set(node, node.getBoundingClientRect());
@@ -132,7 +134,7 @@ function renderDeck(animate) {
     const now = node.getBoundingClientRect(), dx = before.left - now.left, dy = before.top - now.top;
     if (dx || dy) node.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 175, easing: 'ease-out' });
   }
-  area.parentElement.classList.toggle('finished', finished);
+  area.closest('.board').classList.toggle('finished', finished);
   if (k === undefined) { $('next').textContent = '準備中'; return; }
   const number = document.createElement('b');
   number.textContent = String(k);
@@ -214,6 +216,9 @@ async function loadDeck(values) {
   task = controller;
   stop();
   initial = values.slice(); deck = values.slice(); step = 0;
+  const compact = initial.length > COMPACT_DECK_THRESHOLD;
+  $('deckViewport').classList.toggle('compact', compact);
+  $('deckNote').hidden = !compact;
   history = null; chartCache = null; nodes = new Map();
   $('perm').value = initial.join(' ');
   $('nInput').value = String(initial.length);
@@ -223,7 +228,10 @@ async function loadDeck(values) {
   $('copy').textContent = '初期列をコピー';
   $('progress').textContent = '反転履歴を計算中…';
   status('pending', '計算中', '計算終了後に判定します。');
-  calculationControls(true); render(); renderRecordsOverview();
+  calculationControls(true); render();
+  // A new sequence always starts with the first card visible.
+  $('deckViewport').scrollTop = 0;
+  renderRecordsOverview();
   try {
     const result = await simulate(initial, {
       signal: controller.signal,
@@ -291,7 +299,7 @@ $('recordsChart').addEventListener('click', event => {
   void loadDeck(records.get(n).deck);
 });
 document.addEventListener('keydown', event => {
-  if (!history || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.target.closest('input,textarea,select,button,a,summary')) return;
+  if (!history || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.target.closest('input,textarea,select,button,a,summary,#deckViewport')) return;
   if (event.code === 'ArrowLeft') { event.preventDefault(); jump(step - 1, true); }
   if (event.code === 'ArrowRight') { event.preventDefault(); jump(step + 1, true); }
   if (event.code === 'Space') { event.preventDefault(); togglePlayback(); }

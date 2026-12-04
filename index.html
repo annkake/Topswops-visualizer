@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
 <title>Topswops — 反転シミュレータ</title>
-<link rel="stylesheet" href="styles.css?v=20261204-fix1">
-<script defer src="bootstrap.js?v=20261204-fix1"></script>
+<link rel="stylesheet" href="styles.css?v=20261204-compact1">
+<script defer src="bootstrap.js?v=20261204-compact1"></script>
 </head>
 <body>
 <main class="wrap">
@@ -72,7 +72,10 @@
 <section class="player" aria-label="反転の再生">
   <div class="board">
     <div class="boardhead"><h2>デッキ</h2><div class="next" id="next">準備中</div></div>
-    <div class="deck" id="deck" role="list" aria-label="左上から右へ読む現在の順列"></div>
+    <div class="deck-viewport" id="deckViewport" role="region" tabindex="0" aria-label="カード一覧（枠内スクロール可能）">
+      <div class="deck" id="deck" role="list" aria-label="左上から右へ読む現在の順列"></div>
+    </div>
+    <p class="deck-note" id="deckNote" hidden>コンパクト表示：すべてのカードを収録しています。必要に応じて枠内をスクロールしてください。</p>
     <div class="keys"><span><i class="leadkey"></i>先頭</span><span><i class="prekey"></i>次の反転範囲</span><span><i></i>範囲外</span><span><i class="fixedkey"></i>固定点</span><span><i class="fixedprefixkey"></i>固定点かつ反転範囲</span></div>
   </div>
   <div class="playback">
