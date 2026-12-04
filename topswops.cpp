@@ -1,0 +1,539 @@
+// Topswops solver, C++17. Build: g++ -O3 -std=c++17 topswops.cpp -o topswops
+// The seed decks include AZsPCs contest data and reconstructions from those runs.
+// Source: https://azspcs.com/Contest/Cards/FinalReport
+// Lazy forward / backward assignment: https://benchaffin.com/topswops/topswops.html
+#include <algorithm>
+#include <charconv>
+#include <csignal>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <utility>
+#include <unordered_set>
+
+using Deck = std::vector<int>;
+using Count = std::uint64_t;
+namespace fs = std::filesystem;
+static volatile std::sig_atomic_t interrupted = 0;
+void interrupt(int) { interrupted = 1; }
+
+Count number(const std::string& s) {
+    Count v = 0;
+    const auto end = s.data() + s.size();
+    auto r = std::from_chars(s.data(), end, v);
+    if (r.ec != std::errc{} || r.ptr != end) throw std::runtime_error("invalid integer: " + s);
+    return v;
+}
+void validate(const Deck& p, int n) {
+    if (static_cast<int>(p.size()) != n) throw std::runtime_error("wrong number of cards");
+    std::vector<bool> seen(n + 1);
+    for (int k : p) {
+        if (k < 1 || k > n || seen[k]) throw std::runtime_error("expected a permutation of 1..N");
+        seen[k] = true;
+    }
+}
+void flip(Deck& p, int k) { std::reverse(p.begin(), p.begin() + k); }
+Count score(Deck p) {
+    Count t = 0;
+    while (p.front() != 1) { flip(p, p.front()); ++t; }
+    return t;
+}
+void write_deck(std::ostream& out, const Deck& p) {
+    for (size_t i = 0; i < p.size(); ++i) out << (i ? " " : "") << p[i];
+    out << '\n';
+}
+Deck read_deck(const fs::path& path, int n) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error("cannot read " + path.string());
+    Deck p;
+    std::string token;
+    while (in >> token) {
+        auto value = number(token);
+        if (value == 0 || value > static_cast<Count>(n)) throw std::runtime_error("card outside 1..N");
+        p.push_back(static_cast<int>(value));
+    }
+    validate(p, n);
+    return p;
+}
+// Repeatedly append the next maximum and reverse the whole deck.
+// After each lift the first legal move restores the preceding deck plus its new tail.
+Deck lift(const Deck& base, int n) {
+    const int m = static_cast<int>(base.size());
+    Deck result;
+    result.reserve(n);
+    for (int k = n; k > m; k -= 2) result.push_back(k);
+    if ((n - m) % 2) result.insert(result.end(), base.rbegin(), base.rend());
+    else result.insert(result.end(), base.begin(), base.end());
+    for (std::int64_t k = m + 1LL + (n - m) % 2; k <= n; k += 2)
+        result.push_back(static_cast<int>(k));
+    return result;
+}
+struct Result { Deck deck; Count length = 0; };
+
+const std::vector<Deck> seeds = {
+    {1},
+    {3, 1, 2},
+    {3, 1, 4, 5, 2},
+    {4, 7, 6, 2, 1, 5, 3},
+    {4, 9, 11, 6, 10, 7, 8, 2, 1, 3, 5},
+    {2, 9, 4, 5, 11, 12, 10, 1, 8, 13, 3, 6, 7},
+    {2, 10, 15, 11, 7, 14, 5, 16, 6, 4, 17, 13, 1, 3, 8, 9, 12},
+    {12, 1, 18, 11, 3, 14, 2, 6, 8, 16, 5, 4, 15, 10, 13, 17, 19, 7, 9},
+    {14, 10, 22, 7, 8, 11, 19, 17, 15, 6, 16, 23, 20, 9, 2, 21, 3, 1, 5, 4, 12, 18, 13},
+    {8, 3, 4, 14, 11, 16, 18, 7, 21, 9, 15, 20, 22, 5, 12, 6, 10, 2, 25, 27, 17, 13, 26, 28, 1, 29, 19, 24, 23},
+    {16, 13, 17, 14, 26, 28, 20, 30, 1, 8, 31, 27, 23, 2, 22, 10, 7, 12, 25, 6, 11, 15, 21, 4, 5, 3, 24, 18, 19, 9, 29},
+    {3, 18, 4, 7, 19, 16, 12, 14, 21, 15, 13, 6, 2, 20, 9, 26, 28, 5, 10, 8, 22, 27, 32, 25, 23, 30, 11, 31, 36, 1, 24, 17, 34, 37, 33, 29, 35},
+    {25, 37, 39, 38, 29, 30, 27, 4, 3, 28, 5, 12, 6, 11, 18, 22, 14, 15, 8, 17, 21, 20, 2, 16, 13, 40, 34, 32, 7, 23, 10, 9, 26, 35, 31, 24, 19, 33, 1, 36},
+    {4, 39, 23, 16, 18, 38, 15, 10, 28, 29, 32, 34, 30, 13, 33, 3, 5, 12, 14, 27, 31, 41, 21, 35, 11, 6, 9, 8, 17, 20, 2, 36, 26, 22, 40, 19, 1, 7, 24, 37, 25},
+    {11, 20, 23, 15, 27, 21, 16, 13, 12, 17, 2, 9, 25, 30, 26, 14, 10, 22, 24, 5, 19, 4, 3, 28, 7, 18, 8, 6, 33, 34, 38, 42, 41, 37, 39, 32, 29, 31, 36, 43, 35, 1, 40},
+    {13, 8, 12, 22, 24, 3, 17, 9, 23, 26, 38, 30, 7, 5, 28, 25, 20, 15, 21, 14, 18, 4, 16, 2, 41, 1, 36, 43, 46, 35, 34, 27, 19, 6, 11, 42, 32, 10, 33, 31, 29, 47, 37, 45, 39, 40, 44},
+    {50, 48, 44, 40, 39, 45, 37, 47, 29, 31, 33, 10, 32, 42, 11, 6, 19, 27, 34, 35, 46, 43, 36, 1, 41, 2, 16, 4, 18, 14, 21, 15, 20, 25, 28, 5, 7, 30, 38, 26, 23, 9, 17, 3, 24, 22, 12, 8, 13, 49},
+    {22, 24, 6, 9, 11, 2, 40, 8, 20, 4, 42, 33, 14, 17, 47, 45, 16, 26, 25, 32, 21, 12, 5, 44, 15, 48, 10, 23, 28, 31, 39, 38, 30, 27, 7, 50, 51, 3, 34, 29, 19, 37, 18, 35, 13, 49, 41, 1, 36, 43, 46},
+    {12, 8, 14, 19, 9, 2, 22, 15, 17, 13, 16, 3, 6, 5, 11, 4, 7, 21, 10, 26, 24, 20, 27, 18, 28, 34, 23, 25, 32, 33, 29, 41, 30, 31, 40, 38, 44, 39, 49, 43, 35, 37, 36, 51, 42, 53, 1, 52, 50, 45, 46, 48, 47},
+    {35, 37, 1, 57, 53, 46, 54, 36, 24, 33, 20, 22, 43, 31, 15, 27, 25, 9, 6, 14, 48, 55, 17, 38, 34, 21, 11, 28, 23, 2, 12, 41, 30, 4, 42, 45, 8, 40, 50, 47, 52, 19, 5, 29, 39, 10, 16, 26, 7, 44, 3, 32, 18, 13, 49, 56, 51},
+    {13, 58, 56, 1, 57, 59, 55, 49, 18, 46, 51, 41, 23, 25, 39, 32, 5, 20, 14, 33, 30, 47, 40, 27, 8, 37, 9, 48, 36, 16, 43, 54, 50, 44, 22, 3, 26, 34, 31, 2, 11, 24, 15, 21, 29, 35, 52, 42, 19, 6, 28, 38, 4, 12, 45, 10, 17, 7, 53},
+    {35, 37, 59, 57, 53, 46, 54, 36, 24, 33, 20, 22, 43, 31, 15, 27, 25, 9, 6, 14, 48, 55, 17, 38, 34, 21, 11, 28, 23, 2, 12, 41, 30, 4, 42, 45, 8, 40, 50, 47, 52, 19, 5, 29, 39, 10, 16, 26, 7, 44, 3, 32, 18, 13, 49, 60, 51, 1, 56, 58},
+    {24, 10, 55, 48, 27, 5, 50, 54, 39, 2, 7, 43, 11, 30, 36, 25, 29, 53, 57, 51, 60, 32, 44, 28, 26, 23, 20, 41, 9, 6, 14, 49, 13, 4, 19, 52, 3, 21, 42, 33, 22, 45, 15, 31, 46, 58, 56, 1, 47, 18, 40, 8, 12, 16, 17, 38, 34, 59, 61, 37, 35},
+    {11, 43, 39, 10, 16, 18, 48, 7, 29, 14, 13, 38, 6, 60, 58, 55, 49, 52, 51, 15, 31, 24, 34, 19, 3, 17, 25, 36, 4, 12, 20, 57, 50, 42, 32, 28, 21, 9, 23, 33, 30, 45, 26, 27, 22, 41, 8, 2, 40, 5, 35, 44, 46, 37, 47, 64, 54, 61, 53, 67, 59, 66, 1, 63, 62, 56, 65},
+    {3, 18, 6, 16, 12, 17, 25, 15, 2, 9, 24, 31, 27, 19, 32, 30, 14, 11, 8, 34, 37, 43, 50, 56, 21, 46, 54, 47, 26, 10, 23, 35, 38, 42, 33, 13, 20, 4, 36, 29, 22, 5, 7, 48, 39, 44, 28, 40, 57, 41, 55, 62, 58, 53, 49, 59, 51, 52, 45, 70, 65, 67, 60, 63, 64, 69, 61, 71, 66, 1, 68},
+    {11, 13, 6, 23, 47, 16, 57, 51, 31, 54, 15, 45, 35, 17, 3, 43, 46, 34, 2, 62, 29, 4, 37, 21, 52, 56, 60, 39, 14, 38, 24, 8, 10, 19, 30, 40, 22, 49, 5, 28, 48, 41, 12, 58, 61, 25, 55, 33, 63, 44, 26, 7, 36, 9, 20, 59, 1, 71, 64, 73, 67, 53, 42, 68, 32, 50, 18, 72, 66, 69, 65, 27, 70},
+    {4, 17, 7, 14, 13, 15, 16, 28, 20, 36, 5, 25, 30, 9, 11, 2, 3, 31, 26, 6, 18, 32, 19, 34, 27, 41, 38, 35, 39, 33, 37, 45, 46, 51, 47, 44, 22, 12, 23, 21, 29, 10, 24, 8, 40, 43, 42, 53, 61, 68, 60, 57, 56, 58, 48, 52, 55, 50, 49, 54, 59, 75, 67, 79, 66, 1, 76, 64, 62, 71, 65, 63, 74, 78, 77, 72, 70, 69, 73},
+    {8, 52, 18, 19, 25, 62, 34, 49, 43, 27, 22, 66, 40, 17, 51, 41, 55, 24, 42, 16, 7, 5, 36, 9, 35, 50, 30, 63, 69, 32, 12, 47, 78, 83, 45, 54, 64, 3, 10, 59, 48, 13, 68, 75, 82, 80, 72, 76, 29, 31, 2, 26, 4, 37, 33, 53, 46, 44, 21, 38, 74, 70, 11, 65, 15, 20, 58, 56, 23, 39, 57, 6, 28, 14, 67, 71, 61, 60, 77, 73, 1, 79, 81},
+    {10, 31, 56, 51, 30, 73, 25, 32, 8, 27, 34, 57, 20, 45, 50, 23, 6, 39, 15, 7, 47, 53, 49, 13, 44, 24, 41, 48, 46, 40, 17, 2, 16, 36, 58, 43, 18, 71, 66, 3, 9, 74, 79, 38, 42, 33, 14, 35, 5, 59, 11, 54, 65, 64, 29, 28, 19, 4, 26, 69, 60, 37, 1, 88, 22, 55, 52, 62, 85, 83, 76, 77, 72, 70, 81, 87, 84, 80, 12, 75, 67, 61, 63, 21, 68, 78, 89, 86, 82},
+    {42, 3, 39, 10, 12, 29, 20, 64, 60, 68, 65, 59, 61, 66, 57, 58, 56, 78, 70, 74, 67, 71, 54, 55, 53, 62, 40, 52, 35, 45, 32, 25, 37, 26, 2, 77, 80, 82, 72, 79, 73, 13, 6, 27, 5, 36, 4, 44, 47, 41, 22, 18, 33, 11, 48, 51, 14, 21, 24, 46, 31, 63, 49, 16, 43, 9, 50, 34, 30, 19, 38, 7, 8, 23, 15, 17, 28, 83, 76, 86, 69, 75, 89, 81, 97, 85, 92, 93, 96, 87, 90, 91, 94, 1, 84, 88, 95},
+    {44, 40, 1, 35, 43, 36, 31, 29, 32, 39, 37, 41, 42, 38, 34, 33, 6, 8, 18, 7, 28, 3, 4, 19, 5, 24, 22, 10, 14, 26, 30, 25, 9, 2, 17, 12, 13, 16, 21, 27, 15, 23, 20, 11},
+    {16, 26, 18, 19, 20, 17, 45, 2, 40, 1, 35, 43, 22, 5, 24, 11, 4, 21, 12, 15, 23, 30, 14, 9, 13, 3, 10, 8, 6, 33, 34, 38, 42, 41, 37, 39, 32, 29, 31, 36, 44, 27, 28, 7, 25},
+    {16, 22, 43, 38, 18, 14, 34, 2, 46, 21, 31, 33, 3, 30, 8, 28, 26, 12, 4, 19, 9, 13, 5, 15, 17, 11, 25, 6, 45, 29, 20, 36, 23, 7, 44, 40, 1, 35, 42, 41, 37, 39, 32, 24, 27, 10},
+    {4, 12, 19, 2, 26, 31, 22, 28, 25, 11, 5, 23, 38, 15, 21, 42, 32, 10, 33, 46, 43, 36, 29, 47, 37, 45, 39, 1, 41, 24, 40, 8, 18, 3, 7, 6, 9, 14, 17, 13, 44, 48, 16, 30, 34, 27, 35, 20},
+    {12, 6, 4, 2, 40, 35, 8, 7, 49, 24, 26, 18, 25, 11, 17, 32, 10, 9, 3, 13, 38, 37, 47, 29, 31, 28, 14, 21, 15, 33, 5, 23, 16, 20, 46, 43, 45, 39, 42, 22, 44, 48, 19, 36, 1, 41, 30, 34, 27},
+    {5, 24, 7, 28, 3, 19, 4, 18, 8, 6, 33, 34, 38, 42, 41, 37, 39, 32, 29, 31, 36, 43, 35, 44, 22, 15, 23, 20, 12, 2, 17, 47, 49, 13, 16, 21, 27, 10, 14, 26, 30, 25, 9, 11, 40, 50, 45, 1, 46, 48},
+    {16, 4, 15, 39, 45, 33, 26, 30, 25, 8, 42, 32, 21, 23, 27, 10, 29, 47, 37, 38, 36, 43, 14, 13, 40, 19, 7, 12, 17, 31, 34, 6, 18, 11, 3, 20, 51, 41, 24, 5, 44, 50, 49, 46, 35, 2, 9, 22, 28, 1, 48},
+    {16, 4, 15, 39, 45, 33, 26, 30, 25, 8, 42, 32, 21, 23, 27, 10, 29, 47, 37, 38, 36, 43, 14, 13, 40, 19, 7, 12, 17, 31, 34, 6, 18, 11, 3, 20, 51, 41, 24, 5, 44, 50, 49, 46, 35, 2, 9, 22, 28, 52, 48, 1},
+    {54, 47, 48, 46, 45, 50, 52, 1, 53, 42, 51, 36, 37, 35, 43, 49, 39, 44, 38, 40, 31, 30, 41, 29, 33, 32, 25, 23, 34, 28, 18, 27, 20, 24, 26, 10, 21, 7, 4, 11, 5, 6, 3, 16, 13, 17, 15, 22, 2, 9, 19, 14, 8, 12},
+    {4, 35, 19, 27, 32, 42, 9, 50, 51, 36, 43, 49, 52, 53, 1, 55, 44, 40, 26, 39, 45, 25, 2, 6, 30, 10, 5, 34, 23, 8, 16, 21, 14, 17, 46, 37, 47, 12, 28, 22, 38, 13, 18, 15, 7, 3, 11, 29, 31, 33, 54, 41, 24, 20, 48},
+    {53, 50, 48, 55, 56, 51, 44, 40, 39, 45, 37, 47, 29, 31, 33, 10, 32, 42, 11, 6, 19, 27, 34, 35, 46, 43, 36, 54, 41, 2, 16, 4, 18, 14, 21, 15, 20, 25, 28, 5, 7, 30, 38, 26, 23, 9, 17, 3, 24, 22, 12, 8, 13, 49, 52, 1},
+    {25, 21, 34, 38, 2, 46, 54, 36, 24, 33, 20, 50, 40, 22, 7, 49, 13, 12, 23, 10, 4, 30, 41, 14, 39, 44, 48, 32, 3, 53, 57, 1, 42, 5, 29, 28, 56, 47, 27, 6, 8, 45, 35, 37, 18, 11, 9, 52, 55, 17, 26, 16, 19, 43, 31, 15, 51},
+    {9, 25, 49, 51, 58, 11, 20, 4, 44, 6, 3, 31, 26, 27, 7, 22, 48, 55, 17, 1, 57, 53, 46, 54, 36, 56, 47, 52, 21, 38, 34, 45, 23, 12, 42, 5, 19, 43, 30, 41, 14, 33, 24, 15, 16, 10, 50, 40, 8, 13, 18, 32, 39, 29, 37, 35, 28, 2},
+    {16, 7, 25, 24, 9, 27, 3, 42, 39, 32, 29, 31, 36, 43, 23, 18, 4, 2, 20, 14, 45, 50, 40, 15, 22, 11, 26, 21, 13, 28, 12, 49, 47, 37, 41, 30, 17, 6, 8, 5, 44, 35, 38, 34, 33, 10, 19, 1, 46, 48},
+    {29, 13, 45, 59, 65, 56, 6, 33, 36, 22, 51, 9, 35, 19, 12, 62, 39, 21, 10, 40, 53, 63, 54, 32, 66, 64, 49, 55, 17, 26, 2, 46, 7, 42, 8, 52, 43, 34, 23, 50, 57, 14, 28, 69, 18, 48, 20, 31, 30, 67, 5, 4, 61, 58, 16, 47, 60, 41, 25, 75, 74, 38, 3, 72, 70, 24, 68, 27, 11, 73, 76, 15, 37, 44, 78, 71, 88, 80, 84, 77, 86, 83, 81, 82, 87, 79, 89, 1, 85},
+    {20, 24, 7, 25, 40, 26, 39, 28, 19, 21, 18, 44, 30, 5, 46, 3, 10, 33, 22, 4, 8, 38, 14, 15, 12, 61, 58, 35, 41, 32, 11, 45, 34, 17, 36, 42, 49, 47, 52, 43, 2, 27, 16, 23, 13, 62, 1, 71, 64, 56, 6, 57, 48, 37, 9, 63, 31, 50, 60, 55, 59, 53, 68, 66, 73, 67, 69, 72, 54, 65, 51, 29, 70},
+    {5, 34, 6, 36, 31, 33, 18, 19, 24, 27, 4, 37, 43, 50, 56, 9, 32, 17, 25, 26, 30, 2, 15, 28, 13, 46, 54, 47, 8, 20, 3, 16, 12, 7, 10, 14, 21, 11, 42, 38, 35, 23, 22, 48, 39, 44, 29, 40, 57, 41, 55, 62, 58, 53, 49, 59, 51, 52, 45, 70, 65, 67, 60, 63, 64, 69, 61, 71, 66, 1, 68},
+    {4, 54, 7, 25, 28, 17, 35, 42, 15, 31, 46, 51, 1, 56, 58, 21, 47, 2, 37, 9, 3, 12, 49, 43, 19, 50, 36, 30, 8, 38, 23, 33, 13, 24, 20, 41, 16, 27, 45, 39, 11, 6, 52, 14, 29, 34, 10, 55, 22, 40, 44, 60, 32, 48, 18, 5, 59, 26, 61, 57, 53},
+    {12, 28, 13, 21, 26, 11, 15, 22, 2, 4, 20, 18, 23, 9, 24, 7, 27, 3, 16, 14, 25, 5, 8, 6, 17, 30, 19, 10, 33, 34, 38, 42, 41, 37, 39, 32, 29, 31, 36, 43, 35, 1, 40},
+    {3, 4, 10, 20, 7, 21, 19, 15, 14, 8, 16, 13, 5, 2, 9, 12, 18, 17, 1, 11, 6},
+    {2, 8, 11, 6, 19, 17, 13, 7, 18, 3, 9, 20, 15, 1, 12, 4, 10, 14, 5, 16},
+    {12, 15, 11, 1, 10, 17, 19, 2, 5, 8, 9, 4, 18, 13, 16, 7, 3, 14, 6},
+    {6, 14, 9, 2, 15, 8, 1, 3, 4, 12, 18, 5, 10, 13, 16, 17, 11, 7},
+    {8, 15, 17, 13, 9, 4, 6, 3, 2, 12, 16, 14, 11, 5, 10, 1, 7},
+    {9, 12, 6, 7, 2, 14, 8, 1, 11, 13, 5, 4, 15, 16, 10, 3},
+    {2, 9, 4, 11, 7, 1, 13, 5, 3, 14, 12, 15, 8, 10, 6},
+    {2, 4, 9, 3, 11, 1, 8, 13, 6, 5, 10, 14, 12, 7},
+    {2, 6, 1, 10, 11, 8, 12, 3, 4, 7, 9, 5},
+    {5, 9, 1, 8, 6, 2, 10, 4, 7, 3},
+    {6, 1, 5, 9, 7, 2, 8, 3, 4},
+    {6, 1, 5, 7, 8, 3, 2, 4},
+    {3, 1, 4, 6, 7, 5, 2},
+    {3, 6, 5, 1, 4, 2},
+    {2, 4, 1, 3},
+    {16, 14, 6, 43, 19, 21, 32, 42, 11, 13, 18, 8, 40, 51, 41, 24, 37, 47, 23, 27, 10, 33, 45, 20, 5, 44, 50, 49, 46, 35, 2, 9, 22, 28, 1, 48, 52, 36, 38, 3, 4, 17, 12, 7, 26, 39, 15, 29, 31, 25, 30, 34},
+    {53, 50, 48, 55, 1, 51, 44, 40, 39, 45, 37, 47, 29, 31, 33, 10, 32, 42, 11, 6, 19, 27, 34, 35, 46, 43, 36, 54, 41, 2, 16, 4, 18, 14, 21, 15, 20, 25, 28, 5, 7, 30, 38, 26, 23, 9, 17, 3, 24, 22, 12, 8, 13, 49, 52},
+    {8, 15, 11, 26, 21, 17, 23, 18, 6, 3, 27, 9, 24, 12, 31, 36, 43, 7, 5, 16, 30, 13, 37, 41, 45, 50, 40, 49, 47, 28, 20, 29, 32, 39, 42, 4, 22, 2, 14, 25, 44, 35, 38, 34, 33, 10, 19, 1, 46, 48},
+    {23, 29, 32, 39, 7, 49, 47, 15, 26, 22, 16, 4, 20, 18, 5, 6, 24, 37, 41, 40, 50, 45, 12, 27, 2, 3, 25, 11, 21, 31, 36, 43, 17, 30, 8, 14, 13, 9, 28, 42, 44, 35, 38, 34, 33, 10, 19, 1, 46, 48},
+};
+
+class Solver {
+public:
+    int n;
+    std::mt19937_64 rng;
+    fs::path checkpoint;
+    Result best;
+    Count budget = 0;
+    bool exact = false;
+
+    Solver(int size, Count seed, fs::path save) : n(size), rng(seed), checkpoint(std::move(save)) {}
+    int index(int size) { return std::uniform_int_distribution<int>(0, size - 1)(rng); }
+    void offer(const Deck& p, Count length) {
+        if (!best.deck.empty() && length <= best.length) return;
+        validate(p, n);
+        if (score(p) != length) throw std::logic_error("score verification failed");
+        if (!checkpoint.empty()) {
+            auto temp = checkpoint;
+            temp += ".tmp";
+            std::ofstream out(temp);
+            out.exceptions(std::ios::badbit | std::ios::failbit);
+            write_deck(out, p);
+            out.close();
+            fs::rename(temp, checkpoint);
+        }
+        best = {p, length};
+        std::cerr << "best = " << length << '\n';
+    }
+
+    // Between two flips longer than n, the top n positions form a closed deck.
+    // Preserve every label read during that interval; its other slots can be
+    // filled with the unused labels of 1..n in any order.
+    Deck project(Deck large) {
+        Deck start, best_start;
+        std::vector<bool> used(n + 1), best_used;
+        Count length = 0, longest = 0;
+        while (true) {
+            int k = large.front();
+            if (k == 1 || k > n) {
+                if (length > longest) {
+                    longest = length;
+                    best_start = start;
+                    best_used = used;
+                }
+                if (k == 1) break;
+                length = 0;
+            } else {
+                if (length == 0) {
+                    start.assign(large.begin(), large.begin() + n);
+                    std::fill(used.begin(), used.end(), false);
+                }
+                used[k] = true;
+                ++length;
+            }
+            flip(large, k);
+        }
+        if (best_start.empty()) return {};
+        Deck free;
+        for (int k = 1; k <= n; ++k) if (!best_used[k]) free.push_back(k);
+        std::shuffle(free.begin(), free.end(), rng);
+        for (int& k : best_start) if (k > n || !best_used[k]) {
+            k = free.back();
+            free.pop_back();
+        }
+        return best_start;
+    }
+
+    // Blank cards carry the negative of their original 1-based index. Assign only
+    // when a blank reaches the top; all completions share the preceding moves.
+    // 1 may always be deferred: choosing any remaining k > 1 adds at least a move.
+    Result forward(const Deck& parent, int keep, Count* fixed_steps = nullptr) {
+        Deck p(n), initial(n, 0), free;
+        std::vector<bool> fixed(n + 1);
+        for (int i = 0; i < n; ++i) p[i] = -i - 1;
+        Count steps = 0;
+        while (true) {
+            if (p.front() < 0) {
+                int pos = -1 - p.front();
+                if (keep == 0 || parent[pos] == 1) break;
+                initial[pos] = p.front() = parent[pos];
+                fixed[parent[pos]] = true;
+                --keep;
+            }
+            flip(p, p.front());
+            ++steps;
+        }
+        if (fixed_steps) *fixed_steps = steps;
+        for (int k = 2; k <= n; ++k) if (!fixed[k]) free.push_back(k);
+        Result result;
+        forward_dfs(p, initial, free, steps, result);
+        return result;
+    }
+
+    // Explore legal predecessors of a chosen point on the trajectory. Values
+    // never read in the retained suffix can be reassigned. A predecessor using
+    // k exists exactly when position k can contain k before the backward flip.
+    Result backward(Deck p, Count cut) {
+        for (Count i = 0; i < cut; ++i) flip(p, p.front());
+        std::vector<bool> fixed(n + 1);
+        fixed[1] = true;
+        Deck q = p;
+        Count suffix = 0;
+        while (q.front() != 1) {
+            fixed[q.front()] = true;
+            flip(q, q.front());
+            ++suffix;
+        }
+        for (int& x : p) if (!fixed[x]) x = 0;
+        struct Frame { Deck moves; size_t next; int entered; bool assigned; };
+        std::vector<Frame> stack;
+        auto frame = [&](int entered, bool assigned) {
+            Deck choices;
+            for (int k = 2; k <= n; ++k)
+                if (p[k-1] == k || (p[k-1] == 0 && !fixed[k])) choices.push_back(k);
+            std::shuffle(choices.begin(), choices.end(), rng);
+            if (choices.size() > 1 && index(3) != 0) {
+                auto smallest = std::min_element(choices.begin(), choices.end());
+                std::iter_swap(smallest, choices.begin());
+            }
+            return Frame{std::move(choices), 0, entered, assigned};
+        };
+        Result result;
+        stack.push_back(frame(0, false));
+        while (!stack.empty() && budget && !interrupted) {
+            Frame& f = stack.back();
+            if (f.next == f.moves.size()) {
+                if (f.entered) {
+                    flip(p, f.entered);
+                    if (f.assigned) { fixed[f.entered] = false; p[f.entered-1] = 0; }
+                }
+                stack.pop_back();
+                continue;
+            }
+            int k = f.moves[f.next++];
+            bool assign = p[k-1] == 0;
+            if (assign) { p[k-1] = k; fixed[k] = true; }
+            flip(p, k);
+            --budget;
+            Count length = suffix + stack.size();
+            if (result.deck.empty() || length > result.length) {
+                Deck complete = p;
+                int v = 1;
+                for (int& x : complete) if (x == 0) {
+                    while (fixed[v]) ++v;
+                    x = v++;
+                }
+                result = {std::move(complete), length};
+                offer(result.deck, length);
+            }
+            stack.push_back(frame(k, assign));
+        }
+        return result;
+    }
+
+    // Explore many predecessors at the same depth. The reference history is
+    // injected at every layer, so later pruning cannot discard every route
+    // that follows the parent's long, already verified suffix.
+    void reverse_beam(const Result& parent, Count cut, std::size_t width) {
+        struct Node { Deck cards; std::int64_t rank; };
+        struct Hash {
+            std::size_t operator()(const Deck& p) const noexcept {
+                std::size_t h = 0;
+                for (int v : p) h = h * 1000003u + static_cast<unsigned>(v + 1);
+                return h;
+            }
+        };
+        Deck reference = parent.deck;
+        Deck moves;
+        for (Count i = 0; i < cut; ++i) {
+            moves.push_back(reference.front());
+            flip(reference, reference.front());
+        }
+        const Count suffix = parent.length - cut;
+        const int weight = 5 + index(46), noise = 50 + index(800);
+        std::vector<Node> layer{{reference, 0}};
+        for (Count depth = 1; !interrupted && (!layer.empty() || depth <= cut); ++depth) {
+            if (depth > 1 && depth <= cut) layer.push_back({reference, 0});
+            if (depth <= cut) flip(reference, moves[cut - depth]);
+            std::unordered_set<Deck, Hash> seen;
+            std::vector<Node> next;
+            for (const Node& parent_node : layer) {
+                if (interrupted) return;
+                for (int k = 2; k <= n; ++k) {
+                    if (parent_node.cards[k - 1] != k) continue;
+                    Deck q = parent_node.cards;
+                    flip(q, k);
+                    offer(q, suffix + depth);
+
+                    // No later reverse move can touch positions beyond the
+                    // largest current fixed point. Values above it are also
+                    // interchangeable for the rest of this reverse search.
+                    int largest = n;
+                    while (largest > 1 && q[largest - 1] != largest) --largest;
+                    if (largest == 1) continue;
+                    Deck key(q.begin(), q.begin() + largest);
+                    int fixed = 0, opposite = 0;
+                    for (int i = 0; i < largest; ++i) {
+                        if (key[i] > largest) key[i] = 0;
+                        if (i > 0 && q[i] == i + 1) ++fixed;
+                        if (q[i] == largest - i) ++opposite;
+                    }
+                    if (!seen.insert(std::move(key)).second) continue;
+                    auto rank = std::int64_t(weight) * largest + 105LL * fixed
+                              + 20LL * opposite + index(noise);
+                    next.push_back({std::move(q), rank});
+                }
+            }
+            if (next.size() > width) {
+                auto better = [](const Node& a, const Node& b) { return a.rank > b.rank; };
+                std::nth_element(next.begin(), next.begin() + width, next.end(), better);
+                next.resize(width);
+            }
+            layer.swap(next);
+        }
+    }
+
+private:
+    void forward_dfs(const Deck& p, Deck& initial, Deck free, Count steps, Result& result) {
+        if (interrupted || (!exact && budget == 0)) return;
+        if (!exact) --budget;
+        const int pos = -1 - p.front();
+        if (free.empty()) {
+            initial[pos] = 1;
+            if (result.deck.empty() || steps > result.length) {
+                result = {initial, steps};
+                offer(initial, steps);
+            }
+            initial[pos] = 0;
+            return;
+        }
+        // Copy only at a decision. Known prefixes need no further branching.
+        std::shuffle(free.begin(), free.end(), rng);
+        for (size_t i = 0; i < free.size(); ++i) {
+            int k = free[i];
+            Deck remaining = free;
+            remaining[i] = remaining.back();
+            remaining.pop_back();
+            initial[pos] = k;
+            Deck next = p;
+            next.front() = k;
+            Count length = steps;
+            do { flip(next, next.front()); ++length; } while (next.front() > 0);
+            forward_dfs(next, initial, std::move(remaining), length, result);
+            initial[pos] = 0;
+            if (interrupted || (!exact && budget == 0)) break;
+        }
+    }
+};
+
+int main(int argc, char** argv) {
+    try {
+        Count size = 0, rounds = 160, nodes = 12000, seed = 1, beam_width = 0;
+        bool forever = false, exact = false, supplied = false, exact_tail = false;
+        Count tail_cards = 0;
+        fs::path checkpoint, initial;
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = argv[i];
+            auto value = [&]() -> std::string {
+                if (++i >= argc) throw std::runtime_error("missing value for " + arg);
+                return argv[i];
+            };
+            if (arg == "--rounds") rounds = number(value());
+            else if (arg == "--nodes") nodes = number(value());
+            else if (arg == "--seed") seed = number(value());
+            else if (arg == "--beam-width") beam_width = number(value());
+            else if (arg == "--checkpoint") checkpoint = value();
+            else if (arg == "--initial") initial = value();
+            else if (arg == "--forever") forever = true;
+            else if (arg == "--exact") exact = true;
+            else if (arg == "--exact-tail") { exact_tail = true; tail_cards = number(value()); }
+            else if (arg == "--help") {
+                std::cout << "topswops [N] [--rounds R | --forever | --exact | --exact-tail H] [--nodes B] "
+                             "[--seed S] [--beam-width W] [--checkpoint FILE] [--initial FILE]\n"
+                             "N may also be supplied on stdin. stdout: best permutation. stderr: scores.\n";
+                return 0;
+            } else if (!supplied) { size = number(arg); supplied = true; }
+            else throw std::runtime_error("unknown option: " + arg);
+        }
+        if (!supplied) { std::string s; std::cin >> s; size = number(s); }
+        if (size == 0 || size >= static_cast<Count>(std::numeric_limits<int>::max()))
+            throw std::runtime_error("N must be a positive, representable deck size");
+        if (exact_tail && (exact || forever || tail_cards == 0 || tail_cards > size))
+            throw std::runtime_error("--exact-tail needs 1..N free cards and a finite, conditional search");
+        if (!nodes && !exact && !exact_tail) throw std::runtime_error("--nodes must be positive");
+        const int n = static_cast<int>(size);
+        std::signal(SIGINT, interrupt);
+        std::signal(SIGTERM, interrupt);
+        Solver solver(n, seed, checkpoint);
+        Deck identity(n);
+        std::iota(identity.begin(), identity.end(), 1);
+        std::vector<Result> starts;
+        auto add = [&](Deck p) {
+            validate(p, n);
+            Count s = score(p);
+            starts.push_back({std::move(p), s});
+        };
+        // Read existing user data before writing a new incumbent to this path.
+        Deck given;
+        if (!initial.empty()) given = read_deck(initial, n);
+        if (!checkpoint.empty() && fs::exists(checkpoint)) add(read_deck(checkpoint, n));
+        if (!given.empty()) add(given);
+        const Deck* strongest_lift = nullptr;
+        Count lift_score = 0;
+        for (const Deck& base : seeds) {
+            int m = static_cast<int>(base.size());
+            if (m > n) {
+                if (!exact && !exact_tail && (forever || rounds > 0)) {
+                    Deck projected = solver.project(base);
+                    if (!projected.empty()) add(std::move(projected));
+                }
+                continue;
+            }
+            Deck padded = base;
+            padded.insert(padded.end(), identity.begin() + m, identity.end());
+            add(padded);
+            // Lift by one card in one forced move. Plain padding is also kept
+            // as a parent: the newly added cards remain available for regrowth.
+            const Count guaranteed = starts.back().length + (n - m);
+            if (!strongest_lift || guaranteed > lift_score) {
+                strongest_lift = &base;
+                lift_score = guaranteed;
+            }
+        }
+        if (strongest_lift && static_cast<int>(strongest_lift->size()) < n) add(lift(*strongest_lift, n));
+        if (starts.empty()) add(identity);
+        std::stable_sort(starts.begin(), starts.end(), [](const Result& a, const Result& b) {
+            return a.length > b.length;
+        });
+        solver.offer(starts.front().deck, starts.front().length);
+        if (starts.size() > 36) starts.resize(36);
+        if (!given.empty()) starts.push_back({given, score(given)});
+        if (exact_tail) {
+            solver.exact = true;
+            const Deck parent = solver.best.deck;
+            Count fixed_steps = 0;
+            solver.forward(parent, n - static_cast<int>(tail_cards), &fixed_steps);
+            if (!interrupted) std::cerr << "optimal with the first " << fixed_steps
+                                        << " moves fixed: " << solver.best.length << '\n';
+        } else if (exact) {
+            solver.exact = true;
+            solver.forward(identity, 0);
+            if (!interrupted) std::cerr << "optimal (exhaustive search)\n";
+        } else if (n > 1) {
+            Result walk = solver.best;
+            for (Count r = 0; !interrupted && (forever || r < rounds); ++r) {
+                if (beam_width && r % 2 == 0) {
+                    // Copy the parent because improvements replace solver.best.
+                    Result parent = solver.best;
+                    if (r % 12 == 10) parent = starts[solver.index(static_cast<int>(starts.size()))];
+                    Count horizon = parent.length;
+                    switch (solver.index(4)) {
+                        case 0: horizon = std::min<Count>(horizon, 120); break;
+                        case 1: horizon = std::min<Count>(horizon, 400); break;
+                        case 2: horizon = std::min<Count>(horizon, 1500); break;
+                    }
+                    auto pivot = std::uniform_int_distribution<Count>(0, horizon)(solver.rng);
+                    solver.reverse_beam(parent, pivot, static_cast<std::size_t>(beam_width));
+                    continue;
+                }
+                solver.budget = nodes;
+                int source = solver.index(6);
+                Result parent = source < 3 ? solver.best : walk;
+                if (r % 8 == 0) parent = starts[(r / 8) % starts.size()];
+                else if (source == 5) parent = starts[solver.index(static_cast<int>(starts.size()))];
+                Result candidate;
+                if (solver.index(2) == 0) {
+                    int free = std::min(n, 3 + solver.index(17));
+                    if (solver.index(8) == 0) free = 1 + solver.index(n);
+                    candidate = solver.forward(parent.deck, n - free);
+                } else {
+                    Count limit = parent.length;
+                    int mode = solver.index(4);
+                    if (mode == 0) limit = std::min<Count>(limit, 20);
+                    if (mode == 1) limit = std::min<Count>(limit, 160);
+                    Count cut = std::uniform_int_distribution<Count>(0, limit)(solver.rng);
+                    candidate = solver.backward(parent.deck, cut);
+                }
+                if (!candidate.deck.empty() && (candidate.length >= walk.length || solver.index(10) == 0))
+                    walk = std::move(candidate);
+                if (r % 24 == 23) walk = solver.best;
+            }
+        }
+        write_deck(std::cout, solver.best.deck);
+        std::cerr << "score = " << solver.best.length << '\n';
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << '\n';
+        return 1;
+    }
+}

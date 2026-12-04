@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Topswops の反転操作・反転枚数・固定点を可視化するシミュレータ。">
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'">
+  <title>Topswops — 反転シミュレータ</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main class="wrap">
+    <header class="mast">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"></span>順列シミュレータ
+      </div>
+      <a class="download" href="topswops.cpp" download="topswops.cpp">探索コード <span class="icon" aria-hidden="true">↓</span></a>
+    </header>
+
+    <section class="hero" aria-label="Topswops のルールとスコア">
+      <div>
+        <h1>Topswops</h1>
+        <p>先頭が <i>k</i> なら先頭 <i>k</i> 枚を反転。<b>1</b> が先頭に来るまでの反転回数がスコアです。</p>
+      </div>
+      <div class="stats">
+        <div class="stat">
+          <small>カード枚数</small><strong id="nStat">—</strong>
+        </div>
+        <div class="stat">
+          <small>総反転回数</small><strong id="total">—</strong>
+        </div>
+      </div>
+    </section>
+
+    <div class="layout">
+      <section class="player" aria-label="反転の再生">
+        <div class="board">
+          <div class="boardhead">
+            <h2>デッキ</h2>
+            <div class="next" id="next">準備中</div>
+          </div>
+          <div class="deck" id="deck" role="list" aria-label="左上から右へ読む現在の順列"></div>
+          <div class="keys">
+            <span><i class="leadkey"></i>先頭</span>
+            <span><i class="prekey"></i>次の反転範囲</span>
+            <span><i></i>範囲外</span>
+            <span><i class="fixedkey"></i>固定点（位置 = 値）</span>
+            <span><i class="fixedprefixkey"></i>固定点かつ反転範囲</span>
+          </div>
+        </div>
+        <div class="playback">
+          <div class="controls">
+            <div class="transport">
+              <button class="square" id="first" type="button" aria-label="最初へ" title="最初へ">|◀</button>
+              <button class="square" id="prev" type="button" aria-label="1手戻る" title="1手戻る（←）">◀</button>
+              <button class="btn primary" id="play" type="button">▶ 再生</button>
+              <button class="square" id="nextStep" type="button" aria-label="1手進む" title="1手進む（→）">▶</button>
+              <button class="square" id="last" type="button" aria-label="最後へ" title="最後へ">▶|</button>
+            </div>
+            <label class="speed">
+              <span>再生速度</span>
+              <select id="speed" aria-label="再生速度">
+                <option value="1">1 手/秒</option>
+                <option value="4" selected>4 手/秒</option>
+                <option value="15">15 手/秒</option>
+                <option value="60">60 手/秒</option>
+              </select>
+            </label>
+          </div>
+          <div class="charthead">
+            <span class="chart-label">各手の反転枚数（次の反転）</span>
+            <span><strong id="stepRead">0</strong> <span class="muted">手目</span></span>
+          </div>
+          <div class="chart">
+            <canvas id="chart" role="img" aria-label="横軸は完了した反転回数、縦軸は次に反転する枚数。終了時は0。複数の状態が同じ横位置にある場合は最大値を表示"></canvas>
+          </div>
+          <div class="charthead fixed-charthead">
+            <span class="chart-label">固定点の枚数 <span id="fixedScale"></span></span>
+            <span><strong id="fixedRead">—</strong> <span class="muted">枚（現在）</span></span>
+          </div>
+          <div class="chart fixed-chart">
+            <canvas id="fixedChart" role="img" aria-label="横軸は完了した反転回数、縦軸は位置と値が等しいカードの枚数。複数の状態が同じ横位置にある場合は最大値を表示"></canvas>
+          </div>
+          <input class="range" type="range" id="seek" aria-label="表示する手数" min="0" max="1" value="0" step="1">
+          <div class="ends"><span>0</span><span id="endTick">—</span></div>
+          <p class="hint chart-note">両グラフの横軸は手数。反転枚数の縦軸は0〜N枚、固定点数の縦軸は観測最大値に合わせます（最小1枚）。複数の状態が同じ横位置に重なる場合は最大値を表示します。固定点は左上から1番目、2番目…と数えた位置と値が等しいカードです。</p>
+        </div>
+      </section>
+
+      <aside class="panel">
+        <h2>初期順列</h2>
+        <form id="genForm">
+          <label class="fieldlabel" for="nInput">カード枚数 N</label>
+          <div class="inputs">
+            <input class="count" id="nInput" type="number" min="1" max="512" step="1" required value="50">
+            <button class="btn primary" type="submit">生成</button>
+          </div>
+          <p class="hint">指定した枚数の高スコア例を読み込みます。</p>
+        </form>
+        <hr class="divider">
+        <form id="manualForm">
+          <div class="fieldhead">
+            <label for="perm">順列を編集</label>
+            <button class="plain" type="button" id="copy">初期列をコピー</button>
+          </div>
+          <textarea id="perm" rows="5" maxlength="4096" spellcheck="false" aria-describedby="permHint"></textarea>
+          <p class="hint" id="permHint">1〜N を空白またはカンマで区切って入力（最大4,096文字）。</p>
+          <button class="btn apply" type="submit">この順列を再生画面へ</button>
+          <button type="button" class="plain sample" id="demo">5枚・7手の例を見る</button>
+        </form>
+        <button class="btn" id="cancelCalc" type="button" hidden>計算をキャンセル</button>
+        <p class="hint" id="progress" hidden></p>
+        <div class="message" id="error" role="alert"></div>
+        <details class="how">
+          <summary>さらに高いスコアを探す</summary>
+          <p>右上の「探索コード」で C++17 ソースを保存できます。コンパイル後、<code>./topswops 50 --forever --beam-width 1800 --checkpoint best.txt</code> で探索を続け、更新された順列をここに貼り付けて再生できます。</p>
+        </details>
+      </aside>
+    </div>
+
+    <footer class="footer">
+      初期候補には公開解とその派生を使用しています。
+      <a href="https://azspcs.com/Contest/Cards/FinalReport" target="_blank" rel="noopener noreferrer">AZsPCs Topswops ↗</a> ·
+      <a href="https://benchaffin.com/topswops/topswops.html" target="_blank" rel="noopener noreferrer">Ben Chaffin ↗</a>
+    </footer>
+    <div class="sr" id="status" role="status"></div>
+  </main>
+  <noscript>このビジュアライザを使用するには JavaScript を有効にしてください。</noscript>
+</body>
+</html>
