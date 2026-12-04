@@ -1,6 +1,6 @@
-import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261204-compact1';
-import { loadRecords, assessOptimality, buildRecordSeries } from './records.js?v=20261204-compact1';
-import { buildBars, drawChart, drawRecordsChart, nearestRecordN, referenceScores } from './charts.js?v=20261204-compact1';
+import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261204-tabs1';
+import { loadRecords, assessOptimality, buildRecordSeries } from './records.js?v=20261204-tabs1';
+import { buildBars, drawChart, drawRecordsChart, nearestRecordN } from './charts.js?v=20261204-tabs1';
 
 const $ = id => document.getElementById(id);
 const format = n => n.toLocaleString('ja-JP');
@@ -8,14 +8,16 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const COMPACT_DECK_THRESHOLD = 50;
 let records = null;
 let recordSeries = null;
-let recordsError = '';
 let initial = [], deck = [], history = null, step = 0;
 let task = null, playing = false, frame = 0, nodes = new Map(), chartCache = null, recordsHoverN = null;
 
 function status(state, label, detail) {
   $('optimalityStatus').dataset.state = state;
   $('optimalityStatus').textContent = label;
-  $('optimalityDetail').textContent = detail;
+  // Routine explanations are not displayed; real errors stay visible.
+  $('optimalityStatus').title = detail;
+  $('optimalityDetail').textContent = state === 'error' ? detail : '';
+  $('optimalityDetail').hidden = state !== 'error';
 }
 
 function recordsScaleMode() {
@@ -30,29 +32,14 @@ function recordFocusN() {
 }
 
 function renderRecordSummary() {
-  const focusN = recordFocusN();
-  const record = focusN ? records?.get(focusN) : null;
-  $('recordsExtentNote').textContent = $('recordsExtent').value === 'full' ? '全曲線を表示' : '記録付近：指数曲線は上端で打ち切り';
-  $('recordsReference').textContent = '';
-  $('recordsScaleNote').textContent = recordsScaleMode() === 'linear' ? '縦軸：線形' : '縦軸：対数（log10(score+1)）';
-  if (!record) {
-    $('recordsFocusN').textContent = 'N = —';
-    $('recordsFocusScore').textContent = '登録最高記録：—';
-    $('recordsFocusState').textContent = recordsError ? `記録取得エラー：${recordsError}` : '記録を読み込むと表示されます。';
-    return;
-  }
-  $('recordsFocusN').textContent = `N = ${focusN}`;
-  $('recordsFocusScore').textContent = `登録最高記録：${format(record.score)}手`;
-  const { quadratic, exponential } = referenceScores(focusN);
-  $('recordsReference').textContent = `比較値：N² = ${format(quadratic)}、φᴺ ≈ ${exponential.toExponential(3)}`;
-  const exact = focusN <= 21;
-  const marker = recordsHoverN && initial.length && recordsHoverN !== initial.length
-    ? `（現在表示中は N = ${initial.length}）`
-    : '';
-  $('recordsFocusState').textContent = `${exact ? '21枚以下は確定最大値です。' : '22枚以上は登録最高記録です。'}${marker}`;
+  const n = recordFocusN();
+  const record = n ? records?.get(n) : null;
+  $('recordsFocusN').textContent = record ? `N = ${n}` : 'N = —';
+  $('recordsFocusScore').textContent = record ? `${format(record.score)} 手` : '—';
 }
 
 function renderRecordsOverview() {
+  if ($('recordsPanel').hidden) return;
   const errorArea = $('recordsChartError');
   try {
     renderRecordSummary();
@@ -84,14 +71,7 @@ function showOptimality() {
     return;
   }
   const result = assessOptimality(initial, history.length, record);
-  const { reference, exact } = result;
-  let detail = result.reason;
-  if (reference !== undefined) {
-    const diff = history.length - reference;
-    detail = `${exact ? '確定最大値' : '登録最高記録'}：${format(reference)}手（${diff === 0 ? '同点' : diff > 0 ? '+' + format(diff) + '手' : 'あと' + format(-diff) + '手'}）。${detail}`;
-  }
-  if (recordsError) detail += ` 記録取得エラー：${recordsError}`;
-  status(result.state, result.label, detail);
+  status(result.state, result.label, result.reason);
 }
 
 function stop() {
@@ -218,7 +198,6 @@ async function loadDeck(values) {
   initial = values.slice(); deck = values.slice(); step = 0;
   const compact = initial.length > COMPACT_DECK_THRESHOLD;
   $('deckViewport').classList.toggle('compact', compact);
-  $('deckNote').hidden = !compact;
   history = null; chartCache = null; nodes = new Map();
   $('perm').value = initial.join(' ');
   $('nInput').value = String(initial.length);
@@ -296,10 +275,11 @@ $('recordsChart').addEventListener('pointerleave', () => {
 $('recordsChart').addEventListener('click', event => {
   const n = nearestRecordN(recordSeries, event.clientX, $('recordsChart'));
   if (!n || !records?.has(n)) return;
+  activateView('sim', true);
   void loadDeck(records.get(n).deck);
 });
 document.addEventListener('keydown', event => {
-  if (!history || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.target.closest('input,textarea,select,button,a,summary,#deckViewport')) return;
+  if ($('simPanel').hidden || !history || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.target.closest('input,textarea,select,button,a,summary,#deckViewport')) return;
   if (event.code === 'ArrowLeft') { event.preventDefault(); jump(step - 1, true); }
   if (event.code === 'ArrowRight') { event.preventDefault(); jump(step + 1, true); }
   if (event.code === 'Space') { event.preventDefault(); togglePlayback(); }
@@ -308,15 +288,15 @@ document.addEventListener('keydown', event => {
 async function refreshRecords() {
   const retry = $('retryRecords');
   const loadStatus = $('recordsLoadStatus');
+  $('recordLoad').hidden = false;
   retry.disabled = true;
   retry.hidden = true;
   loadStatus.hidden = false;
   loadStatus.textContent = '記録ファイルを読み込み中…';
-  recordsError = '';
   try {
     records = await loadRecords();
   } catch (error) {
-    recordsError = error.message;
+    const recordsError = error.message;
     loadStatus.textContent = `記録取得エラー：${recordsError} 正しい records.tsv を配置して再取得してください。`;
     retry.hidden = false;
     retry.disabled = false;
@@ -330,13 +310,45 @@ async function refreshRecords() {
   recordSeries = buildRecordSeries(records);
   $('generate').disabled = false;
   loadStatus.hidden = true;
+  $('recordLoad').hidden = true;
   retry.disabled = false;
   renderRecordsOverview();
   if (!initial.length) await loadDeck(records.get(Number($('nInput').value))?.deck ?? records.get(50).deck);
   else if (history) showOptimality();
 }
 
+// The two views share simulation state, but only the active panel is visible.
+function activateView(view, focusTab = false) {
+  const showRecords = view === 'records';
+  if (showRecords) stop();
+  recordsHoverN = null;
+  for (const [name, active] of [['sim', !showRecords], ['records', showRecords]]) {
+    const tab = $(name + 'Tab');
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    $(name + 'Panel').hidden = !active;
+    if (active && focusTab) tab.focus({ preventScroll: true });
+  }
+  if (showRecords) renderRecordsOverview();
+  else renderCharts();
+}
+
+function installTabs() {
+  const names = ['sim', 'records'];
+  names.forEach((name, index) => {
+    const tab = $(name + 'Tab');
+    tab.addEventListener('click', () => activateView(name));
+    tab.addEventListener('keydown', event => {
+      const target = { ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1 }[event.key];
+      if (target === undefined) return;
+      event.preventDefault();
+      activateView(names[target], true);
+    });
+  });
+}
+
 export async function initialize() {
+  installTabs();
   $('retryRecords').addEventListener('click', () => void refreshRecords());
   render();
   await refreshRecords();

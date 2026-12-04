@@ -50,7 +50,7 @@ function setupCanvas(canvas) {
   return { ctx, width, height };
 }
 
-const RECORD_MARGIN = { left: 82, right: 18, top: 18, bottom: 28 };
+const RECORD_MARGIN = { left: 106, right: 24, top: 22, bottom: 40 };
 export const PHI = (1 + Math.sqrt(5)) / 2;
 
 /** Asymptotic comparison curves, not exact pointwise bounds. */
@@ -123,7 +123,7 @@ export function drawRecordsChart(canvas, series, options = {}) {
   ctx.stroke();
 
   ctx.fillStyle = '#586863';
-  ctx.font = '12px system-ui, sans-serif';
+  ctx.font = '15px system-ui, sans-serif';
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   const ticks = recordTicks(maxScore, scaleMode === 'log');
@@ -153,7 +153,7 @@ export function drawRecordsChart(canvas, series, options = {}) {
   ctx.clip();
   function drawSeries(getScore, color, dash) {
     ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.6;
     ctx.setLineDash(dash);
     ctx.beginPath();
     for (let i = 0; i < series.length; i++) {

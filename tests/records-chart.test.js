@@ -28,7 +28,7 @@ test('nearestRecordN maps pointer x positions to valid N values', () => {
   const canvas = fakeCanvas();
   assert.equal(nearestRecordN(series, 100, canvas), 1);
   assert.equal(nearestRecordN(series, 100 + 640, canvas), 512);
-  const middle = nearestRecordN(series, 100 + 82 + (640 - 82 - 18) / 2, canvas);
+  const middle = nearestRecordN(series, 100 + 106 + (640 - 106 - 24) / 2, canvas);
   assert.equal(middle, 257);
   assert.equal(nearestRecordN(series, 100 - 1000, canvas), 1);
   assert.equal(nearestRecordN(series, 100 + 9999, canvas), 512);
