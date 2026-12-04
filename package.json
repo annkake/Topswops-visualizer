@@ -1,8 +1,1 @@
-{
-  "name": "topswops-visualizer",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node --test"
-  }
-}
+{"name":"topswops-visualizer","private":true,"type":"module","scripts":{"test":"node --test"}}

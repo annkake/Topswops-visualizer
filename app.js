@@ -1,298 +1,303 @@
-import { countFixedPoints, isFixedPoint, flip, generateDeck, parsePermutation, simulate } from './simulation.js';
-import { assessOptimality } from './optimality.js';
-import { buildChartBars, drawChart, markerColumn } from './charts.js';
+import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js';
+import { loadRecords, assessOptimality, buildRecordSeries } from './records.js';
+import { buildBars, drawChart, drawRecordsChart, nearestRecordN, referenceScores } from './charts.js';
 
-const byId = id => document.getElementById(id);
-const format = value => value.toLocaleString('ja-JP');
+const $ = id => document.getElementById(id);
+const format = n => n.toLocaleString('ja-JP');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-const ui = Object.fromEntries([
-  'deck', 'chart', 'fixedChart', 'fixedRead', 'fixedScale', 'next', 'stepRead', 'seek', 'first', 'prev', 'nextStep',
-  'last', 'play', 'speed', 'cancelCalc', 'total', 'endTick', 'error', 'status',
-  'optimalityStatus', 'optimalityDetail', 'progress', 'perm', 'nInput', 'nStat', 'copy', 'demo', 'genForm', 'manualForm',
-].map(id => [id, byId(id)]));
+let records = null;
+let recordSeries = null;
+let recordsError = '';
+let initial = [], deck = [], history = null, step = 0;
+let task = null, playing = false, frame = 0, nodes = new Map(), chartCache = null, recordsHoverN = null;
 
-// A new calculation invalidates the previous task. Only completed histories
-// are available for playback; cancelled calculations release their history.
-let initialDeck = [];
-let currentDeck = [];
-let history = null;
-let step = 0;
-let calculation = null;
-let playing = false;
-let animationFrame = 0;
-let cardNodes = new Map();
-let chartCache = null;
+function status(state, label, detail) {
+  $('optimalityStatus').dataset.state = state;
+  $('optimalityStatus').textContent = label;
+  $('optimalityDetail').textContent = detail;
+}
 
-function stopPlayback() {
+function recordsScaleMode() {
+  return $('recordsScale').value === 'linear' ? 'linear' : 'log';
+}
+
+function recordFocusN() {
+  if (recordsHoverN) return recordsHoverN;
+  if (initial.length) return initial.length;
+  const value = Number($('nInput').value);
+  return Number.isInteger(value) && value >= 1 && value <= 512 ? value : null;
+}
+
+function renderRecordSummary() {
+  const focusN = recordFocusN();
+  const record = focusN ? records?.get(focusN) : null;
+  $('recordsExtentNote').textContent = $('recordsExtent').value === 'full' ? '全曲線を表示' : '記録付近：指数曲線は上端で打ち切り';
+  $('recordsReference').textContent = '';
+  $('recordsScaleNote').textContent = recordsScaleMode() === 'linear' ? '縦軸：線形' : '縦軸：対数（log10(score+1)）';
+  if (!record) {
+    $('recordsFocusN').textContent = 'N = —';
+    $('recordsFocusScore').textContent = '登録最高記録：—';
+    $('recordsFocusState').textContent = recordsError ? `記録取得エラー：${recordsError}` : '記録を読み込むと表示されます。';
+    return;
+  }
+  $('recordsFocusN').textContent = `N = ${focusN}`;
+  $('recordsFocusScore').textContent = `登録最高記録：${format(record.score)}手`;
+  const { quadratic, exponential } = referenceScores(focusN);
+  $('recordsReference').textContent = `比較値：N² = ${format(quadratic)}、φᴺ ≈ ${exponential.toExponential(3)}`;
+  const exact = focusN <= 21;
+  const marker = recordsHoverN && initial.length && recordsHoverN !== initial.length
+    ? `（現在表示中は N = ${initial.length}）`
+    : '';
+  $('recordsFocusState').textContent = `${exact ? '21枚以下は確定最大値です。' : '22枚以上は登録最高記録です。'}${marker}`;
+}
+
+function renderRecordsOverview() {
+  renderRecordSummary();
+  if (!recordSeries) return;
+  drawRecordsChart($('recordsChart'), recordSeries, {
+    selectedN: initial.length || null,
+    focusN: recordFocusN(),
+    scaleMode: recordsScaleMode(),
+    full: $('recordsExtent').value === 'full',
+  });
+}
+
+function showOptimality() {
+  const record = records?.get(initial.length);
+  // A registered witness that was just replayed must match its advertised score.
+  if (record && initial.every((v, i) => v === record.deck[i]) && history.length !== record.score) {
+    status('error', '記録データのエラー', '登録順列の実測スコアと登録スコアが一致しません。');
+    return;
+  }
+  const result = assessOptimality(initial, history.length, record);
+  const { reference, exact } = result;
+  let detail = result.reason;
+  if (reference !== undefined) {
+    const diff = history.length - reference;
+    detail = `${exact ? '確定最大値' : '登録最高記録'}：${format(reference)}手（${diff === 0 ? '同点' : diff > 0 ? '+' + format(diff) + '手' : 'あと' + format(-diff) + '手'}）。${detail}`;
+  }
+  if (recordsError) detail += ` 記録取得エラー：${recordsError}`;
+  status(result.state, result.label, detail);
+}
+
+function stop() {
   playing = false;
-  cancelAnimationFrame(animationFrame);
-  ui.play.textContent = history?.length && step === history.length ? '↻ 再生' : '▶ 再生';
+  cancelAnimationFrame(frame);
+  $('play').textContent = history?.length && step === history.length ? '↻ 再生' : '▶ 再生';
 }
 
 function renderDeck(animate) {
-  const previousPositions = new Map();
+  const area = $('deck'), positions = new Map();
   if (animate && !reducedMotion.matches) {
-    for (const node of ui.deck.children) {
+    for (const node of area.children) {
       for (const animation of node.getAnimations()) animation.cancel();
-      previousPositions.set(node, node.getBoundingClientRect());
+      positions.set(node, node.getBoundingClientRect());
     }
   }
-  const k = currentDeck[0];
-  const finished = k === 1;
-  const fragment = document.createDocumentFragment();
-  currentDeck.forEach((value, index) => {
-    let node = cardNodes.get(value);
+  const k = deck[0], finished = k === 1, fragment = document.createDocumentFragment();
+  deck.forEach((value, i) => {
+    let node = nodes.get(value);
     if (!node) {
       node = document.createElement('div');
       node.setAttribute('role', 'listitem');
       node.textContent = String(value);
-      cardNodes.set(value, node);
+      nodes.set(value, node);
     }
+    const prefix = !finished && i < k, fixed = isFixedPoint(value, i);
     node.className = 'card';
-    node.classList.toggle('lead', index === 0);
-    node.classList.toggle('done', finished && index === 0);
-    const inPrefix = !finished && index < k;
-    const fixed = isFixedPoint(value, index);
-    node.classList.toggle('prefix', inPrefix);
+    node.classList.toggle('lead', i === 0);
+    node.classList.toggle('done', finished && i === 0);
+    node.classList.toggle('prefix', prefix);
     node.classList.toggle('fixed', fixed);
-    node.setAttribute('aria-label', `${index + 1}枚目、${value}${inPrefix ? '、反転範囲' : ''}${fixed ? '、固定点' : ''}`);
+    node.setAttribute('aria-label', `${i + 1}枚目、${value}${prefix ? '、反転範囲' : ''}${fixed ? '、固定点' : ''}`);
     fragment.append(node);
   });
-  ui.deck.replaceChildren(fragment);
-  for (const node of ui.deck.children) {
-    const before = previousPositions.get(node);
+  area.replaceChildren(fragment);
+  for (const node of area.children) {
+    const before = positions.get(node);
     if (!before) continue;
-    const now = node.getBoundingClientRect();
-    const dx = before.left - now.left;
-    const dy = before.top - now.top;
-    if (dx || dy) {
-      node.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
-        { duration: 175, easing: 'ease-out' });
-    }
+    const now = node.getBoundingClientRect(), dx = before.left - now.left, dy = before.top - now.top;
+    if (dx || dy) node.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 175, easing: 'ease-out' });
   }
-  ui.deck.parentElement.classList.toggle('finished', finished);
+  area.parentElement.classList.toggle('finished', finished);
+  if (k === undefined) { $('next').textContent = '準備中'; return; }
   const number = document.createElement('b');
   number.textContent = String(k);
-  ui.next.replaceChildren(finished ? '先頭が ' : '次は先頭 ', number,
-    finished ? ' ・終了' : ' 枚を反転');
+  $('next').replaceChildren(finished ? '先頭が ' : '次は先頭 ', number, finished ? ' ・終了' : ' 枚を反転');
 }
 
-const CHART_COLORS = {
-  flips: { past: '#789c84', future: '#b3c5ae' },
-  fixed: { past: '#3973a6', future: '#91b8da' },
-};
-
-function renderChart() {
-  const width = Math.round(ui.chart.getBoundingClientRect().width);
+function renderCharts() {
+  const width = Math.round($('chart').getBoundingClientRect().width);
   if (!width) return;
-  if (history && (chartCache?.width !== width || chartCache?.history !== history)) {
-    const bars = buildChartBars(history, width);
-    const fixedScale = bars.fixed.reduce((max, count) => Math.max(max, count), 1);
-    chartCache = { width, history, ...bars, fixedScale };
+  if (history && (chartCache?.history !== history || chartCache.width !== width)) {
+    chartCache = { history, width, ...buildBars(history, width) };
   }
-  const marker = markerColumn(step, history?.length ?? 0, width);
-  drawChart(ui.chart, history ? chartCache.flips : null, marker, initialDeck.length, CHART_COLORS.flips);
-  const fixedScale = history ? chartCache.fixedScale : 0;
-  ui.fixedScale.textContent = history ? `（0〜${format(fixedScale)}枚）` : '';
-  drawChart(ui.fixedChart, history ? chartCache.fixed : null, marker, fixedScale, CHART_COLORS.fixed);
+  const total = history?.length ?? 0;
+  const bars = history ? chartCache : null;
+  $('fixedScale').textContent = bars ? `（0〜${format(bars.fixedScale)}枚）` : '';
+  drawChart($('chart'), bars?.flips, step, total, initial.length, ['#789c84', '#b3c5ae']);
+  drawChart($('fixedChart'), bars?.fixed, step, total, bars?.fixedScale, ['#3973a6', '#91b8da']);
 }
 
 function render(animate = false) {
   renderDeck(animate);
-  ui.stepRead.textContent = format(step);
-  const fixedCount = history ? history.fixedCountAt(step) : countFixedPoints(currentDeck);
-  ui.fixedRead.textContent = format(fixedCount);
-  ui.seek.value = String(step);
-  ui.seek.setAttribute('aria-valuetext', history ? `${step}手目、全${history.length}手、固定点${fixedCount}枚` : '再生不可');
-  ui.first.disabled = ui.prev.disabled = !history || step === 0;
-  ui.last.disabled = ui.nextStep.disabled = !history || step === history.length;
-  ui.play.disabled = ui.seek.disabled = !history?.length;
-  if (!playing) stopPlayback();
-  renderChart();
+  $('stepRead').textContent = format(step);
+  $('fixedRead').textContent = deck.length ? format(history ? history.fixedAt(step) : countFixedPoints(deck)) : '—';
+  $('seek').value = String(step);
+  $('seek').setAttribute('aria-valuetext', history ? `${step}手目、全${history.length}手` : '再生不可');
+  $('first').disabled = $('prev').disabled = !history || step === 0;
+  $('last').disabled = $('nextStep').disabled = !history || step === history.length;
+  $('play').disabled = $('seek').disabled = !history?.length;
+  if (!playing) stop();
+  renderCharts();
 }
 
 function seek(target, animate = false) {
   if (!history) return;
   target = Math.max(0, Math.min(history.length, target));
   if (target === step) return;
-  if (target === step - 1) flip(currentDeck, history.moveAt(target));
-  else if (target === step + 1) flip(currentDeck, history.moveAt(step));
-  else currentDeck = history.deckAt(target);
+  if (target === step - 1) flip(deck, history.moveAt(target));
+  else if (target === step + 1) flip(deck, history.moveAt(step));
+  else deck = history.deckAt(target);
   step = target;
-  if (step === history.length) stopPlayback();
+  if (step === history.length) stop();
   render(animate);
 }
 
-function jump(target, animate = false) {
-  stopPlayback();
-  seek(target, animate);
-  ui.status.textContent = `${step}手目、先頭は${currentDeck[0]}`;
-}
-
+function jump(target, animate = false) { stop(); seek(target, animate); }
 function togglePlayback() {
   if (!history?.length) return;
-  if (playing) {
-    stopPlayback();
-    return;
-  }
+  if (playing) { stop(); return; }
   if (step === history.length) seek(0);
   playing = true;
-  ui.play.textContent = 'Ⅱ 停止';
-  let previousTime = performance.now();
-  let accumulated = 0;
+  $('play').textContent = 'Ⅱ 停止';
+  let previous = performance.now(), fractional = 0;
   function tick(now) {
     if (!playing) return;
-    const speed = Number(ui.speed.value);
-    accumulated += Math.min(250, now - previousTime) * speed / 1000;
-    previousTime = now;
-    const count = Math.floor(accumulated);
-    if (count) {
-      accumulated -= count;
-      seek(step + count, count === 1 && speed <= 4);
-    }
-    if (playing) animationFrame = requestAnimationFrame(tick);
+    const speed = Number($('speed').value);
+    fractional += Math.min(250, now - previous) * speed / 1000;
+    previous = now;
+    const count = Math.floor(fractional);
+    if (count) { fractional -= count; seek(step + count, count === 1 && speed <= 4); }
+    if (playing) frame = requestAnimationFrame(tick);
   }
-  animationFrame = requestAnimationFrame(tick);
+  frame = requestAnimationFrame(tick);
 }
 
-function setOptimalityStatus(state, label, detail) {
-  ui.optimalityStatus.dataset.state = state;
-  ui.optimalityStatus.textContent = label;
-  ui.optimalityDetail.textContent = detail;
-}
-
-function renderOptimality() {
-  const score = history.length;
-  const { status, reason, exact, reference } = assessOptimality(initialDeck, score);
-  const labels = {
-    optimal: '最適解',
-    nonoptimal: '最適解ではない',
-    unknown: '最適性未確定',
-    inconsistent: '判定エラー',
-  };
-  const gap = reference - score;
-  const comparison = gap > 0 ? `（あと${format(gap)}手で同点）`
-    : gap < 0 ? `（${format(-gap)}手上回る）` : '（同点）';
-  const benchmark = `${exact ? '確定最大値' : '収録例の最高スコア'}：${format(reference)}手${comparison}。`;
-  let explanation = '';
-  if (reason === 'fixed-point') {
-    explanation = '初期順列に2番目以降の固定点があり、1手長い順列を構成できます。';
-  } else if (reason === 'above-exact') {
-    explanation = '確定値と矛盾しています。計算結果・参照データを確認してください。';
-  } else if (!exact) {
-    explanation = '真の最大値は未確定。収録例は世界記録を保証しません。';
-  }
-  setOptimalityStatus(status, labels[status], benchmark + explanation);
-}
-
-function showCalculationControls(active) {
-  ui.cancelCalc.hidden = ui.progress.hidden = !active;
-}
-
-function cancelCalculation() {
-  if (!calculation) return;
-  calculation.abort();
-  calculation = null;
-  showCalculationControls(false);
-  ui.total.textContent = ui.endTick.textContent = '—';
-  setOptimalityStatus('pending', '未判定', '計算がキャンセルされました。');
-  ui.error.textContent = ui.status.textContent = '計算をキャンセルしました。順列を指定して再計算できます。';
+function calculationControls(active) { $('cancelCalc').hidden = $('progress').hidden = !active; }
+function cancel() {
+  if (!task) return;
+  task.abort(); task = null;
+  calculationControls(false);
+  $('total').textContent = $('endTick').textContent = '—';
+  $('error').textContent = '計算をキャンセルしました。';
+  status('pending', '未判定', '計算がキャンセルされました。');
   render();
 }
 
-async function loadDeck(deck) {
-  calculation?.abort();
+async function loadDeck(values) {
+  task?.abort();
   const controller = new AbortController();
-  calculation = controller;
-  stopPlayback();
-  history = null;
-  chartCache = null;
-  initialDeck = deck.slice();
-  currentDeck = deck.slice();
-  step = 0;
-  cardNodes = new Map();
-  ui.perm.value = deck.join(' ');
-  ui.nInput.value = String(deck.length);
-  ui.nStat.textContent = format(deck.length);
-  ui.total.textContent = ui.endTick.textContent = '…';
-  setOptimalityStatus('pending', '計算中', '計算終了後に判定します。');
-  ui.seek.max = '0';
-  ui.error.textContent = '';
-  ui.copy.textContent = '初期列をコピー';
-  ui.progress.textContent = '反転履歴を計算中…';
-  showCalculationControls(true);
-  render();
+  task = controller;
+  stop();
+  initial = values.slice(); deck = values.slice(); step = 0;
+  history = null; chartCache = null; nodes = new Map();
+  $('perm').value = initial.join(' ');
+  $('nInput').value = String(initial.length);
+  $('nStat').textContent = format(initial.length);
+  $('total').textContent = $('endTick').textContent = '…';
+  $('seek').max = '0'; $('error').textContent = '';
+  $('copy').textContent = '初期列をコピー';
+  $('progress').textContent = '反転履歴を計算中…';
+  status('pending', '計算中', '計算終了後に判定します。');
+  calculationControls(true); render(); renderRecordsOverview();
   try {
-    const result = await simulate(deck, {
+    const result = await simulate(initial, {
       signal: controller.signal,
-      onProgress: count => {
-        if (calculation === controller) ui.progress.textContent = `計算中：${format(count)}手`;
-      },
+      onProgress: count => { if (task === controller) $('progress').textContent = `計算中：${format(count)}手`; },
     });
-    if (calculation !== controller) return;
+    if (task !== controller) return;
     history = result;
-    ui.total.textContent = ui.endTick.textContent = format(history.length);
-    ui.seek.max = String(history.length);
-    renderOptimality();
-    ui.status.textContent = `${deck.length}枚、全${history.length}手`;
+    $('total').textContent = $('endTick').textContent = format(history.length);
+    $('seek').max = String(history.length);
+    showOptimality();
+    $('status').textContent = `${initial.length}枚、全${history.length}手`;
   } catch (error) {
-    if (calculation !== controller) return;
+    if (task !== controller) return;
     history = null;
-    ui.total.textContent = ui.endTick.textContent = '—';
-    setOptimalityStatus('pending', '未判定', '計算を完了できませんでした。');
-    ui.error.textContent = ui.status.textContent = '計算を完了できませんでした。順列を変更して再試行してください。';
-    console.error('Topswops simulation failed:', error);
+    $('total').textContent = $('endTick').textContent = '—';
+    $('error').textContent = '計算を完了できませんでした。';
+    status('error', '未判定', '計算を完了できませんでした。');
+    console.error(error);
   } finally {
-    if (calculation === controller) {
-      calculation = null;
-      showCalculationControls(false);
-      render();
-    }
+    if (task === controller) { task = null; calculationControls(false); render(); }
   }
 }
 
-async function copyInitialDeck() {
-  const value = initialDeck.join(' ');
-  try {
-    if (!navigator.clipboard) throw new Error('Clipboard API unavailable');
-    await navigator.clipboard.writeText(value);
-    ui.copy.textContent = 'コピーしました';
-  } catch {
-    // Do not overwrite edits to the permutation field when copying fails.
-    ui.copy.textContent = 'コピーできませんでした';
-    ui.status.textContent = 'クリップボードへのアクセスが許可されていません。';
-  }
-}
-
-function submitDeck(event, getDeck) {
+function submit(event, getDeck) {
   event.preventDefault();
-  try {
-    void loadDeck(getDeck());
-  } catch (error) {
-    ui.error.textContent = error.message;
-  }
+  try { void loadDeck(getDeck()); }
+  catch (error) { $('error').textContent = error.message; }
 }
-
-ui.genForm.addEventListener('submit', event => submitDeck(event, () => generateDeck(Number(ui.nInput.value))));
-ui.manualForm.addEventListener('submit', event => submitDeck(event, () => parsePermutation(ui.perm.value)));
-ui.cancelCalc.addEventListener('click', cancelCalculation);
-ui.copy.addEventListener('click', copyInitialDeck);
-ui.demo.addEventListener('click', () => void loadDeck([3, 1, 4, 5, 2]));
-ui.first.addEventListener('click', () => jump(0));
-ui.prev.addEventListener('click', () => jump(step - 1, true));
-ui.nextStep.addEventListener('click', () => jump(step + 1, true));
-ui.last.addEventListener('click', () => jump(history.length));
-ui.play.addEventListener('click', togglePlayback);
-ui.seek.addEventListener('input', () => jump(Number(ui.seek.value)));
-window.addEventListener('resize', renderChart);
+$('genForm').addEventListener('submit', event => submit(event, () => {
+  const record = records?.get(Number($('nInput').value));
+  if (!record) throw new Error('指定されたNの記録を読み込めませんでした。');
+  return record.deck;
+}));
+$('manualForm').addEventListener('submit', event => submit(event, () => parsePermutation($('perm').value)));
+$('demo').addEventListener('click', () => void loadDeck([3, 1, 4, 5, 2]));
+$('cancelCalc').addEventListener('click', cancel);
+$('first').addEventListener('click', () => jump(0));
+$('prev').addEventListener('click', () => jump(step - 1, true));
+$('nextStep').addEventListener('click', () => jump(step + 1, true));
+$('last').addEventListener('click', () => { if (history) jump(history.length); });
+$('play').addEventListener('click', togglePlayback);
+$('seek').addEventListener('input', () => jump(Number($('seek').value)));
+$('copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(initial.join(' ')); $('copy').textContent = 'コピーしました'; }
+  catch { $('copy').textContent = 'コピーできませんでした'; }
+});
+window.addEventListener('resize', () => { renderCharts(); renderRecordsOverview(); });
+$('recordsExtent').addEventListener('change', () => {
+  if ($('recordsExtent').value === 'full') $('recordsScale').value = 'log';
+  renderRecordsOverview();
+});
+$('recordsScale').addEventListener('change', renderRecordsOverview);
+$('nInput').addEventListener('input', renderRecordsOverview);
+$('recordsChart').addEventListener('pointermove', event => {
+  if (!recordSeries) return;
+  const n = nearestRecordN(recordSeries, event.clientX, $('recordsChart'));
+  if (n !== recordsHoverN) { recordsHoverN = n; renderRecordsOverview(); }
+});
+$('recordsChart').addEventListener('pointerleave', () => {
+  if (recordsHoverN !== null) { recordsHoverN = null; renderRecordsOverview(); }
+});
+$('recordsChart').addEventListener('click', event => {
+  const n = nearestRecordN(recordSeries, event.clientX, $('recordsChart'));
+  if (!n || !records?.has(n)) return;
+  void loadDeck(records.get(n).deck);
+});
 document.addEventListener('keydown', event => {
-  if (!history || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
-      event.target.closest('input, textarea, select, button, a, summary')) return;
-  switch (event.code) {
-    case 'ArrowLeft': event.preventDefault(); jump(step - 1, true); break;
-    case 'ArrowRight': event.preventDefault(); jump(step + 1, true); break;
-    case 'Space': event.preventDefault(); togglePlayback(); break;
-  }
+  if (!history || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.target.closest('input,textarea,select,button,a,summary')) return;
+  if (event.code === 'ArrowLeft') { event.preventDefault(); jump(step - 1, true); }
+  if (event.code === 'ArrowRight') { event.preventDefault(); jump(step + 1, true); }
+  if (event.code === 'Space') { event.preventDefault(); togglePlayback(); }
 });
 
-void loadDeck(generateDeck(50));
+async function initialize() {
+  render();
+  try {
+    records = await loadRecords();
+    recordSeries = buildRecordSeries(records);
+    $('generate').disabled = false;
+    renderRecordsOverview();
+    if (!initial.length) await loadDeck(records.get(50).deck);
+    else if (history) showOptimality();
+  } catch (error) {
+    recordsError = error.message;
+    renderRecordsOverview();
+    if (history) showOptimality();
+    else if (!task && !initial.length) status('error', '記録読み込み失敗', `${recordsError} HTTP経由で開き、records.tsv が配置されているか確認してください。`);
+  }
+}
+void initialize();

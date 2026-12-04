@@ -58,10 +58,36 @@ Deck read_deck(const fs::path& path, int n) {
     while (in >> token) {
         auto value = number(token);
         if (value == 0 || value > static_cast<Count>(n)) throw std::runtime_error("card outside 1..N");
+        if (p.size() >= static_cast<std::size_t>(n)) throw std::runtime_error("too many cards");
         p.push_back(static_cast<int>(value));
     }
     validate(p, n);
     return p;
+}
+// The public table contains N, score and a space-separated permutation per row.
+Deck read_record(const fs::path& path, int n) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error("cannot read record table: " + path.string());
+    std::string line;
+    Deck result;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream row(line);
+        std::string size_text, score_text, token;
+        if (!(row >> size_text >> score_text)) throw std::runtime_error("invalid record row");
+        if (number(size_text) != static_cast<Count>(n)) continue;
+        if (!result.empty()) throw std::runtime_error("duplicate record for N");
+        while (row >> token) {
+            const Count value = number(token);
+            if (value == 0 || value > static_cast<Count>(n) || result.size() >= static_cast<std::size_t>(n))
+                throw std::runtime_error("invalid record permutation");
+            result.push_back(static_cast<int>(value));
+        }
+        validate(result, n);
+        if (score(result) != number(score_text)) throw std::runtime_error("record score mismatch");
+    }
+    if (result.empty()) throw std::runtime_error("no record for requested N");
+    return result;
 }
 // Repeatedly append the next maximum and reverse the whole deck.
 // After each lift the first legal move restores the preceding deck plus its new tail.
@@ -402,7 +428,8 @@ int main(int argc, char** argv) {
         Count size = 0, rounds = 160, nodes = 12000, seed = 1, beam_width = 0;
         bool forever = false, exact = false, supplied = false, exact_tail = false;
         Count tail_cards = 0;
-        fs::path checkpoint, initial;
+        fs::path checkpoint, initial, records_path;
+        bool records_explicit = false;
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
             auto value = [&]() -> std::string {
@@ -415,12 +442,13 @@ int main(int argc, char** argv) {
             else if (arg == "--beam-width") beam_width = number(value());
             else if (arg == "--checkpoint") checkpoint = value();
             else if (arg == "--initial") initial = value();
+            else if (arg == "--records") { records_path = value(); records_explicit = true; }
             else if (arg == "--forever") forever = true;
             else if (arg == "--exact") exact = true;
             else if (arg == "--exact-tail") { exact_tail = true; tail_cards = number(value()); }
             else if (arg == "--help") {
                 std::cout << "topswops [N] [--rounds R | --forever | --exact | --exact-tail H] [--nodes B] "
-                             "[--seed S] [--beam-width W] [--checkpoint FILE] [--initial FILE]\n"
+                             "[--seed S] [--beam-width W] [--checkpoint FILE] [--initial FILE] [--records FILE]\n"
                              "N may also be supplied on stdin. stdout: best permutation. stderr: scores.\n";
                 return 0;
             } else if (!supplied) { size = number(arg); supplied = true; }
@@ -449,6 +477,18 @@ int main(int argc, char** argv) {
         if (!initial.empty()) given = read_deck(initial, n);
         if (!checkpoint.empty() && fs::exists(checkpoint)) add(read_deck(checkpoint, n));
         if (!given.empty()) add(given);
+        // The table is read-only during search. Import the checkpoint separately.
+        if (!records_explicit && n <= 512 && fs::exists("records.tsv")) records_path = "records.tsv";
+        if (!records_path.empty()) {
+            if (!checkpoint.empty()) {
+                auto temp = checkpoint;
+                temp += ".tmp";
+                const auto canonical = fs::weakly_canonical(records_path);
+                if (fs::weakly_canonical(checkpoint) == canonical || fs::weakly_canonical(temp) == canonical)
+                    throw std::runtime_error("checkpoint must not overwrite the record table");
+            }
+            add(read_record(records_path, n));
+        }
         const Deck* strongest_lift = nullptr;
         Count lift_score = 0;
         for (const Deck& base : seeds) {

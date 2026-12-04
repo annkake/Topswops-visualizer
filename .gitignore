@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+/topswops
+/topswops.exe
+/records.tsv.lock
+/.records-*
+/best*.txt
+/best*.txt.tmp
+/chain_seeds
+/chain_seeds.exe
