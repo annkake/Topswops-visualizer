@@ -703,9 +703,15 @@ int main(int argc, char** argv) {
                     throw std::runtime_error("checkpoint must not overwrite the record table");
             }
             add(read_record(records_path, n));
-            // Supply the inverse beam with alternative long suffixes from
-            // neighboring records, including each possible position of 1.
+            // Project longer runs onto this size and extend shorter decks
+            // to supply the inverse beam with alternative long suffixes.
             if (!exact && !exact_tail && (forever || rounds) && n <= 63) {
+                for (int larger = n + 1; larger <= n + 8; ++larger) {
+                    Deck donor = read_record(records_path, larger, false);
+                    if (donor.empty()) continue;
+                    Deck projected = solver.project(std::move(donor));
+                    if (!projected.empty()) add(std::move(projected));
+                }
                 for (int d = 1; d <= 3 && d < n; ++d) {
                     const int m = n - d;
                     Deck base = read_record(records_path, m, false);

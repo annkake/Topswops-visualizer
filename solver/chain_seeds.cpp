@@ -93,6 +93,71 @@ std::vector<Record> read_records(const std::string& path) {
     return records;
 }
 
+// Between two flips longer than k, all moves take place inside the first k
+// slots. The card that next reaches the front can become 1. Other labels that
+// did not control a flip can be filled in to obtain a k-card permutation.
+void project_segments(const Record& source, std::vector<Record>& best) {
+    struct Span { int maximum; Score first; };
+    struct Window { Score first = 0, length = 0; int stop = 1; };
+    const int size = static_cast<int>(source.deck.size());
+    // Each entry is the earliest start still open for that maximum. A
+    // larger flip closes it; an equal flip carries its start forward.
+    std::vector<Span> stack;
+    stack.reserve(size);
+    std::vector<Window> windows(size);
+    Deck state = source.deck;
+    for (Score step = 0; ; ++step) {
+        const int front = state.front();
+        const int limit = front == 1 ? size + 1 : front;
+        Score first = step;
+        while (!stack.empty() && stack.back().maximum <= limit) {
+            auto span = stack.back();
+            stack.pop_back();
+            first = span.first;
+            const int k = span.maximum;
+            if (k < limit && k < size && step - first > best[k].score &&
+                step - first > windows[k].length)
+                windows[k] = {first, step - first, front};
+        }
+        if (front == 1) break;
+        stack.push_back({front, first});
+        std::reverse(state.begin(), state.begin() + front);
+    }
+
+    std::vector<int> sizes;
+    for (int k = 2; k < size; ++k)
+        if (windows[k].length) sizes.push_back(k);
+    std::sort(sizes.begin(), sizes.end(), [&](int a, int b) {
+        return windows[a].first < windows[b].first;
+    });
+    state = source.deck;
+    Score step = 0;
+    for (int k : sizes) {
+        const auto window = windows[k];
+        while (step < window.first) {
+            std::reverse(state.begin(), state.begin() + state.front());
+            ++step;
+        }
+        Deck deck(state.begin(), state.begin() + k);
+        std::vector<bool> used(k + 1);
+        for (int& v : deck) {
+            if (v == window.stop) v = 1;
+            else if (v == 1 || v > k) v = 0;
+            used[v] = true;
+        }
+        int missing = 2;
+        for (int& v : deck) {
+            if (v) continue;
+            while (missing <= k && used[missing]) ++missing;
+            v = missing++;
+        }
+        validate(deck, k);
+        auto run = simulate(deck);
+        if (run.score != window.length) throw std::logic_error("segment projection score mismatch");
+        best[k] = {run.score, std::move(deck), std::move(run.terminal)};
+    }
+}
+
 Deck lift(Deck deck) {
     deck.push_back(static_cast<int>(deck.size()) + 1);
     std::reverse(deck.begin(), deck.end());
@@ -263,8 +328,83 @@ void search_tails(const Record& base, int n, std::vector<Deck>& memory, const st
     for (auto& candidate : population) memory.push_back(std::move(candidate.pattern));
 }
 
+// Recover successful tails even when several reverse moves were prepended.
+// Relative labels allow the same assignment to be tested at other sizes.
+constexpr int transfer_depth = 24;
+using Patterns = std::vector<std::set<Deck>>;
+
+Patterns collect_patterns(const std::vector<Record>& records) {
+    Patterns patterns(transfer_depth + 1);
+    for (int n = 2; n <= MAX_N; ++n) {
+        Deck deck = records[n].deck;
+        for (int step = 0; step <= 16; ++step) {
+            int min_label = n + 1, sum = 0;
+            bool has_one = false;
+            for (int d = 1; d < n && d <= transfer_depth; ++d) {
+                const int m = n - d, value = deck[m];
+                if (value == 1) has_one = true;
+                else min_label = std::min(min_label, value);
+                sum += value;
+                if (!has_one || min_label <= m) continue;
+                // Among 1 and m+1..n, exactly one new label is outside the tail.
+                int first = 1 + d * (m + 1 + n) / 2 - sum;
+                Deck pattern{first - m};
+                for (int i = m; i < n; ++i) pattern.push_back(deck[i] == 1 ? 0 : deck[i] - m);
+                patterns[d].insert(std::move(pattern));
+            }
+            if (deck.front() == 1) break;
+            std::reverse(deck.begin(), deck.begin() + deck.front());
+        }
+    }
+    return patterns;
+}
+
+// Future tails depend only on the terminal layout and the accumulated score.
+// Retain several different layouts, keeping the strongest prefix for each one.
+void transfer_tails(const Patterns& patterns, std::vector<Record>& best) {
+    constexpr std::size_t width = 4;
+    std::vector<std::vector<Record>> pools(MAX_N + 1);
+    for (int n = 1; n <= MAX_N; ++n) {
+        auto& pool = pools[n];
+        pool.push_back(best[n]);
+        auto admit = [&](Score score, const Deck& terminal, const auto& make_deck) {
+            if (pool.size() == width && score <= pool.back().score) return;
+            auto it = std::find_if(pool.begin(), pool.end(), [&](const Record& r) { return r.terminal == terminal; });
+            if (it != pool.end() && score <= it->score) return;
+            Record record{score, make_deck(), terminal};
+            if (it != pool.end()) *it = std::move(record);
+            else if (pool.size() == width) pool.back() = std::move(record);
+            else pool.push_back(std::move(record));
+            std::stable_sort(pool.begin(), pool.end(), [](const Record& a, const Record& b) { return a.score > b.score; });
+        };
+        if (n > 1) {
+            for (const Record& base : pools[n - 1]) {
+                Deck terminal = base.terminal;
+                terminal.push_back(n);
+                admit(add_scores(base.score, 1), terminal, [&] { return lift(base.deck); });
+            }
+        }
+        for (int d = 1; d < n && d <= transfer_depth; ++d) {
+            const int m = n - d;
+            for (const Record& base : pools[m]) {
+                Deck q = base.terminal;
+                q.resize(n);
+                for (const Deck& pattern : patterns[d]) {
+                    q[0] = m + pattern.front();
+                    for (int j = 1; j <= d; ++j) q[m + j - 1] = pattern[j] ? m + pattern[j] : 1;
+                    const auto run = simulate(q);
+                    admit(add_scores(base.score, run.score), run.terminal, [&] { return chain(base, q); });
+                }
+            }
+        }
+        if (pool.front().score > best[n].score) best[n] = pool.front();
+    }
+}
+
 std::vector<Record> improve(const std::vector<Record>& original, int small_depth, int large_depth) {
     auto best = original;
+    for (int n = MAX_N; n > 21; --n) project_segments(original[n], best);
+    transfer_tails(collect_patterns(original), best);
     std::mt19937 rng(42871);
     constexpr int largest_tail = 16;
     std::vector<std::vector<Deck>> best_patterns(largest_tail + 1), sorted_patterns(largest_tail + 1);
@@ -275,6 +415,7 @@ std::vector<Record> improve(const std::vector<Record>& original, int small_depth
         const auto id = identity(n);
         sorted[n] = {0, id, id};
         if (original[n].terminal == id) sorted[n] = original[n];
+        if (best[n].terminal == id) sorted[n] = best[n];
         auto offer = [&](Deck deck, Score score, const Deck& terminal) {
             if (score > best[n].score) best[n] = {score, deck, terminal};
             if (terminal == id && score > sorted[n].score)
