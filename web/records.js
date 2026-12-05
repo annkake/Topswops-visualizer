@@ -1,4 +1,4 @@
-import { MAX_CARDS, validateDeck, isFixedPoint } from './simulation.js?v=20261205-layout1';
+import { MAX_CARDS, validateDeck, isFixedPoint } from './simulation.js?v=20261205-search1';
 
 // Verified exact values through N=21, as reported in the previous release.
 // Sources: https://oeis.org/A000375 and https://benchaffin.com/topswops/topswops.html

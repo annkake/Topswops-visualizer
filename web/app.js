@@ -1,6 +1,6 @@
-import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261205-layout1';
-import { loadRecords, assessOptimality, buildRecordSeries } from './records.js?v=20261205-layout1';
-import { buildBars, drawChart, drawRecordsChart, nearestRecordN } from './charts.js?v=20261205-layout1';
+import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261205-search1';
+import { loadRecords, assessOptimality, buildRecordSeries, EXACT_MAXIMA } from './records.js?v=20261205-search1';
+import { buildBars, drawChart, drawRecordsChart, nearestRecordN } from './charts.js?v=20261205-search1';
 
 const $ = id => document.getElementById(id);
 const format = n => n.toLocaleString('ja-JP');
@@ -10,6 +10,55 @@ let records = null;
 let recordSeries = null;
 let initial = [], deck = [], history = null, step = 0;
 let task = null, playing = false, frame = 0, nodes = new Map(), chartCache = null, recordsHoverN = null;
+
+let searchWorker = null, searchBest = null;
+
+function stopSearch() {
+  searchWorker?.terminate();
+  searchWorker = null;
+  $('searchStart').textContent = '探索開始';
+}
+
+function startSearch() {
+  if (searchWorker) {
+    stopSearch();
+    $('searchInfo').textContent = '探索を停止しました。' + (searchBest ? '改善候補を適用できます。' : '');
+    return;
+  }
+  if (!history) return;
+  try {
+    const worker = new Worker(new URL('./search-worker.mjs', import.meta.url), { type: 'module' });
+    searchWorker = worker;
+    $('searchStart').textContent = '停止';
+    $('searchInfo').textContent = '探索中…';
+    worker.onmessage = ({ data }) => {
+      if (searchWorker !== worker) return;
+      if (data.deck) searchBest = data.deck;
+      $('searchApply').disabled = !searchBest;
+      $('searchInfo').textContent = `${format(data.rounds)} ラウンド・探索最高 ${format(data.score)} 手` +
+        (data.done ? '（確定最大値）' : '');
+      if (data.done) stopSearch();
+    };
+    worker.onerror = () => {
+      if (searchWorker !== worker) return;
+      stopSearch();
+      $('searchInfo').textContent = '探索を実行できませんでした。ワーカーの配置を確認してください。';
+    };
+    const deck = searchBest ?? initial;
+    const smaller = [];
+    for (let d = 1; d <= (deck.length <= 72 ? 5 : 3); ++d) {
+      const row = records?.get(deck.length - d);
+      if (row) smaller.push(row.deck);
+    }
+    worker.postMessage({ deck, smaller, seed: crypto.getRandomValues(new Uint32Array(1))[0] });
+  } catch (error) {
+    stopSearch();
+    $('searchInfo').textContent = '探索を開始できませんでした。';
+    console.error(error);
+  }
+}
+$('searchStart').addEventListener('click', startSearch);
+$('searchApply').addEventListener('click', () => { if (searchBest) void loadDeck(searchBest); });
 
 function status(state, label, detail) {
   $('optimalityStatus').dataset.state = state;
@@ -191,6 +240,9 @@ function cancel() {
 }
 
 async function loadDeck(values) {
+  stopSearch(); searchBest = null;
+  $('searchStart').disabled = $('searchApply').disabled = true;
+  $('searchInfo').textContent = '表示中の初期順列から長い手順を探します。';
   task?.abort();
   const controller = new AbortController();
   task = controller;
@@ -218,6 +270,9 @@ async function loadDeck(values) {
     });
     if (task !== controller) return;
     history = result;
+    const solved = history.length === EXACT_MAXIMA[initial.length - 1];
+    $('searchStart').disabled = solved;
+    if (solved) $('searchInfo').textContent = '確定最大値に達しています。';
     $('total').textContent = $('endTick').textContent = format(history.length);
     $('seek').max = String(history.length);
     showOptimality();

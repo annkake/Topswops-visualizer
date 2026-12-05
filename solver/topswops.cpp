@@ -3,6 +3,9 @@
 // Source: https://azspcs.com/Contest/Cards/FinalReport
 // Lazy forward / backward assignment: https://benchaffin.com/topswops/topswops.html
 #include <algorithm>
+#include <array>
+#include <set>
+#include <cstring>
 #include <charconv>
 #include <csignal>
 #include <cstdint>
@@ -65,7 +68,7 @@ Deck read_deck(const fs::path& path, int n) {
     return p;
 }
 // The public table contains N, score and a space-separated permutation per row.
-Deck read_record(const fs::path& path, int n) {
+Deck read_record(const fs::path& path, int n, bool required = true) {
     std::ifstream in(path);
     if (!in) throw std::runtime_error("cannot read record table: " + path.string());
     std::string line;
@@ -86,7 +89,7 @@ Deck read_record(const fs::path& path, int n) {
         validate(result, n);
         if (score(result) != number(score_text)) throw std::runtime_error("record score mismatch");
     }
-    if (result.empty()) throw std::runtime_error("no record for requested N");
+    if (result.empty() && required) throw std::runtime_error("no record for requested N");
     return result;
 }
 // Repeatedly append the next maximum and reverse the whole deck.
@@ -263,7 +266,19 @@ public:
         if (fixed_steps) *fixed_steps = steps;
         for (int k = 2; k <= n; ++k) if (!fixed[k]) free.push_back(k);
         Result result;
-        forward_dfs(p, initial, free, steps, result);
+#if defined(__GNUC__) || defined(__clang__)
+        if (exact && n <= 63) {
+            SmallDeck packed{};
+            std::copy(p.begin(), p.end(), packed.begin());
+            std::uint64_t mask = 0;
+            for (int k : free) mask |= std::uint64_t{1} << k;
+            exact_small(packed, initial, mask, steps, result);
+            return result;
+        }
+#endif
+        // Each depth owns its scratch space throughout this search.
+        std::vector<Deck> buffers(free.size());
+        forward_dfs(p, initial, free, steps, result, buffers);
         return result;
     }
 
@@ -390,8 +405,198 @@ public:
         }
     }
 
+    // A suffix reads only some of the card labels. Leave every other label
+    // unassigned until a backward move needs it at its matching position.
+    // The same symbolic state represents every completion of its zero slots.
+    void wildcard_beam(const Result& parent, Count cut, std::size_t width) {
+        using Mask = std::uint64_t;
+        struct Node {
+            std::array<unsigned char, 64> cards{};
+            Mask free = 0;
+            int rank = 0;
+        };
+        const auto bit = [](int k) { return Mask{1} << (k - 1); };
+        Deck pivot = parent.deck, moves;
+        for (Count i = 0; i < cut; ++i) {
+            moves.push_back(pivot[0]);
+            flip(pivot, pivot[0]);
+        }
+        Mask available = (Mask{1} << n) - 2; // 1 terminates the protected suffix.
+        Deck q = pivot;
+        while (q[0] != 1) {
+            available &= ~bit(q[0]);
+            flip(q, q[0]);
+        }
+        Node reference;
+        reference.free = available;
+        for (int i = 0; i < n; ++i)
+            if (!(available & bit(pivot[i]))) reference.cards[i] = static_cast<unsigned char>(pivot[i]);
+        auto undo = [&](Node& node, int k) {
+            if (node.cards[k - 1] == 0) {
+                node.cards[k - 1] = static_cast<unsigned char>(k);
+                node.free &= ~bit(k);
+            }
+            std::reverse(node.cards.begin(), node.cards.begin() + k);
+        };
+        auto allowed = [&](const Node& node, int k) {
+            int v = node.cards[k - 1];
+            return v == k || (v == 0 && (node.free & bit(k)));
+        };
+        const int weight = 8 + index(28), noise = 80 + index(450);
+        std::vector<Node> layer{reference};
+        for (Count depth = 1; !interrupted && (!layer.empty() || depth <= cut); ++depth) {
+            if (depth > 1 && depth <= cut) layer.push_back(reference);
+            if (depth <= cut) undo(reference, moves[cut - depth]);
+            std::vector<Node> next;
+            std::unordered_set<std::string> seen;
+            for (const auto& node : layer) {
+                for (int k = 2; k <= n; ++k) {
+                    if (!allowed(node, k)) continue;
+                    Node child = node;
+                    undo(child, k);
+                    const auto steps = parent.length - cut + depth;
+                    if (steps > best.length) {
+                        Deck full(child.cards.begin(), child.cards.begin() + n);
+                        int unused = 1;
+                        for (int& v : full) if (v == 0) {
+                            while (!(child.free & bit(unused))) ++unused;
+                            v = unused++;
+                        }
+                        offer(full, steps);
+                    }
+                    int m = n;
+                    while (m > 1 && !allowed(child, m)) --m;
+                    if (m == 1) continue;
+                    // Slots beyond m can never move. Inside it, known labels
+                    // above m are equivalent blockers, distinct from blank 0.
+                    const Mask active_free = child.free & ((Mask{1} << m) - 1);
+                    std::string key(reinterpret_cast<const char*>(&active_free), sizeof(active_free));
+                    int fixed = 0, diagonal = 0, options = 0;
+                    for (int i = 0; i < m; ++i) {
+                        int v = child.cards[i];
+                        key.push_back(static_cast<char>(v > m ? 64 : v));
+                        fixed += i > 0 && v == i + 1;
+                        diagonal += v == m - i;
+                        options += i > 0 && v == 0 && (active_free & bit(i + 1));
+                    }
+                    if (!seen.insert(std::move(key)).second) continue;
+                    child.rank = weight * m + 102 * fixed + 21 * diagonal + 52 * options + index(noise);
+                    next.push_back(child);
+                }
+                if (interrupted) return;
+            }
+            if (next.size() > width) {
+                auto better = [](const Node& a, const Node& b) { return a.rank > b.rank; };
+                std::nth_element(next.begin(), next.begin() + width, next.end(), better);
+                next.resize(width);
+            }
+            layer.swap(next);
+        }
+    }
+
+    // A transposition cannot affect flips until one of the exchanged labels
+    // reaches the front. Look for long intervals between two such events.
+    void interval_swaps(const Result& parent, std::size_t width) {
+        const auto length = parent.length;
+        if (length > 16000) {
+            std::cerr << "interval swaps skipped: reference exceeds 16000 moves\n";
+            return;
+        }
+        std::vector<Deck> states{parent.deck};
+        for (Count t = 0; t < length; ++t) {
+            Deck q = states.back();
+            flip(q, q.front());
+            states.push_back(std::move(q));
+        }
+        std::vector<Count> begin(n + 1, 0);
+        std::vector<Result> seeds;
+        const Count threshold = parent.length / 3;
+        for (Count end = 0; end <= length && !interrupted; ++end) {
+            const auto& last = states[end];
+            int a = last[0];
+            for (int b = 1; b <= n; ++b) {
+                if (a == b) continue;
+                const auto start = std::max(begin[a], begin[b]);
+                if (end - start < threshold) continue;
+                Deck suffix = last;
+                std::iter_swap(suffix.begin(), std::find(suffix.begin(), suffix.end(), b));
+                const Count value = end - start + score(suffix);
+                if (value + 300 < best.length) continue;
+                Deck init = states[start];
+                std::iter_swap(std::find(init.begin(), init.end(), a), std::find(init.begin(), init.end(), b));
+                offer(init, value);
+                seeds.push_back({std::move(init), value});
+            }
+            begin[a] = end + 1;
+        }
+        std::sort(seeds.begin(), seeds.end(), [](const Result& a, const Result& b) {
+            if (a.length != b.length) return a.length > b.length;
+            return a.deck < b.deck;
+        });
+        std::size_t kept = 0;
+        std::set<Deck> seen;
+        for (auto& candidate : seeds) {
+            if (interrupted || kept >= 48) break;
+            auto marker = candidate.deck;
+            for (int t = 0; t < 40 && marker[0] != 1; ++t) flip(marker, marker[0]);
+            if (!seen.insert(std::move(marker)).second) continue;
+            ++kept;
+            for (Count pivot : {0u, 21u, 88u, 233u}) {
+                auto cut = std::min(candidate.length, pivot);
+                if (n <= 63) wildcard_beam(candidate, cut, width);
+                else reverse_beam(candidate, cut, width);
+            }
+        }
+    }
+
 private:
-    void forward_dfs(const Deck& p, Deck& initial, Deck free, Count steps, Result& result) {
+#if defined(__GNUC__) || defined(__clang__)
+    // A negative byte identifies an unresolved original position. One bit per
+    // remaining value makes each exact branch independent without allocation.
+    using SmallDeck = std::array<std::int8_t, 64>;
+    void exact_small(const SmallDeck& cards, Deck& initial, std::uint64_t choices,
+                     Count steps, Result& result) {
+        if (interrupted) return;
+        int pos = -1 - cards[0];
+        if (!choices) {
+            if (result.deck.empty() || steps > result.length) {
+                initial[pos] = 1;
+                result = {initial, steps};
+                offer(initial, steps);
+                initial[pos] = 0;
+            }
+            return;
+        }
+        for (auto rest = choices; rest && !interrupted; rest &= rest - 1) {
+            const auto bit = rest & -rest;
+            const int k = __builtin_ctzll(bit);
+            initial[pos] = k;
+            auto next = cards;
+            next[0] = static_cast<std::int8_t>(k);
+            Count length = steps;
+            do {
+                int left = 0, right = next[0];
+                while (right - left >= 8) {
+                    // Overlapping end blocks agree on every shared output byte.
+                    std::uint64_t a, b;
+                    std::memcpy(&a, next.data() + left, 8);
+                    std::memcpy(&b, next.data() + right - 8, 8);
+                    a = __builtin_bswap64(a);
+                    b = __builtin_bswap64(b);
+                    std::memcpy(next.data() + right - 8, &a, 8);
+                    std::memcpy(next.data() + left, &b, 8);
+                    left += 8;
+                    right -= 8;
+                }
+                if (left < right) std::reverse(next.begin() + left, next.begin() + right);
+                ++length;
+            } while (next[0] > 0);
+            exact_small(next, initial, choices ^ bit, length, result);
+        }
+        initial[pos] = 0;
+    }
+#endif
+    void forward_dfs(const Deck& p, Deck& initial, Deck& free, Count steps, Result& result, std::vector<Deck>& buffers) {
         if (interrupted || (!exact && budget == 0)) return;
         if (!exact) --budget;
         const int pos = -1 - p.front();
@@ -405,18 +610,24 @@ private:
             return;
         }
         // Copy only at a decision. Known prefixes need no further branching.
-        std::shuffle(free.begin(), free.end(), rng);
+        if (!exact) std::shuffle(free.begin(), free.end(), rng);
+        // Child calls may shuffle their own choices. Save this layer's order
+        // in reusable storage immediately after the deck.
+        auto& scratch = buffers[free.size()-1];
+        scratch.resize(n + free.size());
+        std::copy(free.begin(), free.end(), scratch.begin()+n);
         for (size_t i = 0; i < free.size(); ++i) {
+            std::copy(scratch.begin()+n, scratch.end(), free.begin());
             int k = free[i];
-            Deck remaining = free;
-            remaining[i] = remaining.back();
-            remaining.pop_back();
+            free[i] = free.back();
+            free.pop_back();
             initial[pos] = k;
-            Deck next = p;
-            next.front() = k;
+            std::copy_n(p.begin(), n, scratch.begin());
+            scratch.front() = k;
             Count length = steps;
-            do { flip(next, next.front()); ++length; } while (next.front() > 0);
-            forward_dfs(next, initial, std::move(remaining), length, result);
+            do { flip(scratch, scratch.front()); ++length; } while (scratch.front() > 0);
+            forward_dfs(scratch, initial, free, length, result, buffers);
+            free.push_back(k);
             initial[pos] = 0;
             if (interrupted || (!exact && budget == 0)) break;
         }
@@ -427,6 +638,7 @@ int main(int argc, char** argv) {
     try {
         Count size = 0, rounds = 160, nodes = 12000, seed = 1, beam_width = 0;
         bool forever = false, exact = false, supplied = false, exact_tail = false;
+        bool swaps = false;
         Count tail_cards = 0;
         fs::path checkpoint, initial, records_path;
         bool records_explicit = false;
@@ -444,11 +656,12 @@ int main(int argc, char** argv) {
             else if (arg == "--initial") initial = value();
             else if (arg == "--records") { records_path = value(); records_explicit = true; }
             else if (arg == "--forever") forever = true;
+            else if (arg == "--interval-swaps") swaps = true;
             else if (arg == "--exact") exact = true;
             else if (arg == "--exact-tail") { exact_tail = true; tail_cards = number(value()); }
             else if (arg == "--help") {
                 std::cout << "topswops [N] [--rounds R | --forever | --exact | --exact-tail H] [--nodes B] "
-                             "[--seed S] [--beam-width W] [--checkpoint FILE] [--initial FILE] [--records FILE]\n"
+                             "[--seed S] [--interval-swaps] [--beam-width W] [--checkpoint FILE] [--initial FILE] [--records FILE]\n"
                              "N may also be supplied on stdin. stdout: best permutation. stderr: scores.\n";
                 return 0;
             } else if (!supplied) { size = number(arg); supplied = true; }
@@ -457,6 +670,8 @@ int main(int argc, char** argv) {
         if (!supplied) { std::string s; std::cin >> s; size = number(s); }
         if (size == 0 || size >= static_cast<Count>(std::numeric_limits<int>::max()))
             throw std::runtime_error("N must be a positive, representable deck size");
+        if (swaps && (exact || exact_tail || size > 72))
+            throw std::runtime_error("--interval-swaps requires a heuristic search with N <= 72");
         if (exact_tail && (exact || forever || tail_cards == 0 || tail_cards > size))
             throw std::runtime_error("--exact-tail needs 1..N free cards and a finite, conditional search");
         if (!nodes && !exact && !exact_tail) throw std::runtime_error("--nodes must be positive");
@@ -488,6 +703,24 @@ int main(int argc, char** argv) {
                     throw std::runtime_error("checkpoint must not overwrite the record table");
             }
             add(read_record(records_path, n));
+            // Supply the inverse beam with alternative long suffixes from
+            // neighboring records, including each possible position of 1.
+            if (!exact && !exact_tail && (forever || rounds) && n <= 63) {
+                for (int d = 1; d <= 3 && d < n; ++d) {
+                    const int m = n - d;
+                    Deck base = read_record(records_path, m, false);
+                    if (base.empty()) continue;
+                    Deck free{1};
+                    for (int k = m + 1; k <= n; ++k) free.push_back(k);
+                    const auto slot = std::find(base.begin(), base.end(), 1) - base.begin();
+                    do {
+                        Deck candidate = base;
+                        candidate[slot] = free.front();
+                        candidate.insert(candidate.end(), free.begin() + 1, free.end());
+                        add(std::move(candidate));
+                    } while (std::next_permutation(free.begin(), free.end()));
+                }
+            }
         }
         const Deck* strongest_lift = nullptr;
         Count lift_score = 0;
@@ -531,6 +764,10 @@ int main(int argc, char** argv) {
             solver.forward(identity, 0);
             if (!interrupted) std::cerr << "optimal (exhaustive search)\n";
         } else if (n > 1) {
+            if (swaps) {
+                const auto start = solver.best;
+                solver.interval_swaps(start, beam_width ? static_cast<std::size_t>(beam_width) : 150);
+            }
             Result walk = solver.best;
             for (Count r = 0; !interrupted && (forever || r < rounds); ++r) {
                 if (beam_width && r % 2 == 0) {
@@ -544,7 +781,10 @@ int main(int argc, char** argv) {
                         case 2: horizon = std::min<Count>(horizon, 1500); break;
                     }
                     auto pivot = std::uniform_int_distribution<Count>(0, horizon)(solver.rng);
-                    solver.reverse_beam(parent, pivot, static_cast<std::size_t>(beam_width));
+                    if (n <= 63 && r % 4 == 0)
+                        solver.wildcard_beam(parent, pivot, static_cast<std::size_t>(beam_width));
+                    else
+                        solver.reverse_beam(parent, pivot, static_cast<std::size_t>(beam_width));
                     continue;
                 }
                 solver.budget = nodes;

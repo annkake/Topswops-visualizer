@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assessOptimality } from '../optimality.js';
-import { bundledReferenceScore, generateDeck, simulate, flip } from '../simulation.js';
+import { assessOptimality } from '../web/optimality.js';
+import { bundledReferenceScore, generateDeck, simulate, flip } from '../web/simulation.js';
 
 test('generated decks match all exact maxima from 1 to 21', async () => {
   for (let n = 1; n <= 21; n++) {

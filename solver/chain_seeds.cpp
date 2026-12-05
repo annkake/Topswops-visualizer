@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iostream>
 #include <numeric>
+#include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -121,8 +123,151 @@ Deck chain(const Record& base, const Deck& q) {
     return deck;
 }
 
-std::vector<Record> improve(const std::vector<Record>& original) {
+// Every fixed point k >= 2 permits a legal preceding move of length k.
+// Grow the beginning too, keeping the terminal state of the chosen chain.
+void grow_start(Deck deck, Score score, const Deck& terminal, Record& best, int budget) {
+    const int n = static_cast<int>(deck.size());
+    if (score > best.score) best = {score, deck, terminal};
+    auto dfs = [&](auto&& self, Score length, int skip) -> void {
+        if (--budget < 0) return;
+        for (int k = 2; k <= n && budget > 0; ++k) {
+            if (k == skip || deck[k - 1] != k) continue;
+            std::reverse(deck.begin(), deck.begin() + k);
+            const Score next = add_scores(length, 1);
+            if (next > best.score) best = {next, deck, terminal};
+            self(self, next, 0);
+            std::reverse(deck.begin(), deck.begin() + k);
+        }
+    };
+    int last = 0;
+    for (int t = 0; t < 12 && budget > 0; ++t) {
+        dfs(dfs, score - t, last);
+        last = deck[0];
+        if (last == 1) break;
+        std::reverse(deck.begin(), deck.begin() + last);
+    }
+}
+
+// Preserve the early flips of an m-card run while extending it to n cards.
+// Negative slots encode their original positions. A new label is chosen only
+// when a slot reaches the front, so sibling branches share all forced flips.
+void explore_prefix(const Record& base, int n, int release, Record& best) {
+    const int m = static_cast<int>(base.deck.size());
+    Deck state(n), initial(n);
+    for (int i = 0; i < n; ++i) state[i] = -1 - i;
+    std::vector<bool> used(n + 1);
+    int keep = m - release;
+    Score steps = 0;
+    while (true) {
+        if (state[0] < 0) {
+            const int slot = -1 - state[0];
+            if (keep == 0 || slot >= m || base.deck[slot] == 1) break;
+            const int k = base.deck[slot];
+            state[0] = initial[slot] = k;
+            used[k] = true;
+            --keep;
+        }
+        std::reverse(state.begin(), state.begin() + state[0]);
+        ++steps;
+    }
+    Deck free;
+    for (int k = 2; k <= n; ++k) if (!used[k]) free.push_back(k);
+    // A base may stop before reading all m labels. In that case the chosen
+    // prefix would leave more unconstrained slots than the enumeration budget.
+    if (free.size() >= 9) return;
+    std::vector<Deck> scratch(free.size(), Deck(n));
+    auto dfs = [&](auto&& self, const Deck& current, int count, Score prefix) -> void {
+        const int slot = -1 - current[0];
+        if (count == 0) {
+            if (prefix > best.score) {
+                initial[slot] = 1;
+                best = {prefix, initial, simulate(initial).terminal};
+            }
+            return;
+        }
+        auto& next = scratch[count - 1];
+        for (int i = 0; i < count; ++i) {
+            std::swap(free[i], free[count - 1]);
+            next = current;
+            next[0] = initial[slot] = free[count - 1];
+            Score total = prefix;
+            do {
+                std::reverse(next.begin(), next.begin() + next[0]);
+                ++total;
+            } while (next[0] > 0);
+            self(self, next, count - 1, total);
+            std::swap(free[i], free[count - 1]);
+        }
+    };
+    dfs(dfs, state, static_cast<int>(free.size()), steps);
+}
+
+// Search longer tails by exchanging two entries of successful shorter-size
+// patterns. Store labels relative to the base size so they transfer across N.
+// Zero denotes the original 1. All evaluations start at the cached terminal.
+struct TailCandidate {
+    Deck pattern;
+    Score gain;
+};
+
+void search_tails(const Record& base, int n, std::vector<Deck>& memory, const std::vector<Deck>& shorter,
+                  std::mt19937& rng, Record& best, Record& sorted) {
+    int m = static_cast<int>(base.deck.size()), d = n - m;
+    Deck state = base.terminal;
+    state.resize(n);
+    std::vector<TailCandidate> population;
+    std::set<Deck> tested;
+    auto assess = [&](Deck pattern) {
+        if (pattern[0] == 0 || !tested.insert(pattern).second) return;
+        state[0] = m + pattern[0];
+        for (int j = 1; j <= d; ++j)
+            state[m + j - 1] = pattern[j] == 0 ? 1 : m + pattern[j];
+        auto run = simulate(state);
+        auto total = add_scores(base.score, run.score);
+        if (total > best.score || (total > sorted.score && std::is_sorted(run.terminal.begin(), run.terminal.end()))) {
+            Record candidate{total, chain(base, state), run.terminal};
+            if (total > best.score) best = candidate;
+            if (total > sorted.score && std::is_sorted(run.terminal.begin(), run.terminal.end())) sorted = std::move(candidate);
+        }
+        constexpr std::size_t width = 7;
+        if (population.size() == width && population.back().gain >= run.score) return;
+        population.push_back({std::move(pattern), run.score});
+        std::stable_sort(population.begin(), population.end(), [](const auto& a, const auto& b) { return a.gain > b.gain; });
+        if (population.size() > width) population.pop_back();
+    };
+    for (const auto& pattern : memory) assess(pattern);
+    // Insert one new card into every slot of promising (d-1)-card tails.
+    for (const auto& pattern : shorter) {
+        for (int pos = 0; pos <= d; ++pos) {
+            Deck longer = pattern;
+            longer.insert(longer.begin() + pos, d);
+            assess(std::move(longer));
+        }
+    }
+    Deck order(d + 1);
+    std::iota(order.begin(), order.end(), 0);
+    std::swap(order.front(), order.back());
+    assess(order);
+    const int attempts = n <= 72 ? 720 : 128;
+    for (int i = 0; i < attempts; ++i) {
+        if (i % 7 == 0) {
+            std::shuffle(order.begin(), order.end(), rng);
+        } else {
+            order = population[rng() % population.size()].pattern;
+            for (int j = 0; j <= i % 3; ++j)
+                std::swap(order[rng() % order.size()], order[rng() % order.size()]);
+        }
+        assess(order);
+    }
+    memory.clear();
+    for (auto& candidate : population) memory.push_back(std::move(candidate.pattern));
+}
+
+std::vector<Record> improve(const std::vector<Record>& original, int small_depth, int large_depth) {
     auto best = original;
+    std::mt19937 rng(42871);
+    constexpr int largest_tail = 16;
+    std::vector<std::vector<Deck>> best_patterns(largest_tail + 1), sorted_patterns(largest_tail + 1);
     // Separate pool for runs ending at the identity; these are useful
     // chaining material even if their current scores are lower.
     std::vector<Record> sorted(MAX_N + 1);
@@ -138,6 +283,8 @@ std::vector<Record> improve(const std::vector<Record>& original) {
         auto extend = [&](const Record& base, const Deck& q) {
             auto next = simulate(q);
             const auto total = add_scores(base.score, next.score);
+            if (n >= 22 && n <= 72 && total + 25 >= best[n].score)
+                grow_start(chain(base, q), total, next.terminal, best[n], 256);
             if (total > best[n].score || (next.terminal == id && total > sorted[n].score))
                 offer(chain(base, q), total, next.terminal);
         };
@@ -164,19 +311,49 @@ std::vector<Record> improve(const std::vector<Record>& original) {
                 extend(*base, q);
             }
         }
-        // Exhaustively try all 3 * 3! = 18 legal arrangements of the
-        // new three cards and the relocated 1. No random seed required.
-        if (n >= 4) {
-            for (const Record* base : {&best[n-3], &sorted[n-3]}) {
-                Deck tail{1, n-2, n-1, n};
-                do {
-                    if (tail.front() == 1) continue;
-                    Deck q = base->terminal;
-                    q.front() = tail.front();
-                    q.insert(q.end(), tail.begin() + 1, tail.end());
-                    extend(*base, q);
-                } while (std::next_permutation(tail.begin(), tail.end()));
+        // Preserve the complete base run. Only simulate from its terminal state.
+        // With d additional cards there are d * d! nontrivial assignments:
+        // choose the replacement for 1, then permute the remaining d tail cards.
+        const int extensions = n <= 72 ? small_depth : large_depth;
+        for (int d = 1; d <= extensions && d < n; ++d) {
+            const int m = n - d;
+            for (const Record* base : {&best[m], &sorted[m]}) {
+                if (base == &sorted[m] && sorted[m].deck == best[m].deck) continue;
+                Deck q = base->terminal;
+                q.resize(n);
+                for (int first = m + 1; first <= n; ++first) {
+                    q[0] = first;
+                    q[m] = 1;
+                    int pos = m + 1;
+                    for (int k = m + 1; k <= n; ++k)
+                        if (k != first) q[pos++] = k;
+                    do {
+                        extend(*base, q);
+                    } while (std::next_permutation(q.begin() + m, q.end()));
+                }
             }
+        }
+        for (int d = extensions + 1; d <= largest_tail && d < n; ++d) {
+            search_tails(best[n-d], n, best_patterns[d], best_patterns[d-1], rng, best[n], sorted[n]);
+            search_tails(sorted[n-d], n, sorted_patterns[d], sorted_patterns[d-1], rng, best[n], sorted[n]);
+        }
+        // For the target range, also allow a few of the base cards to change.
+        // Protect progressively shorter prefixes of the same-size incumbent.
+        if (n >= 22 && n <= 72) {
+            for (int d = std::min(6, small_depth - 1); d >= 0; --d) {
+                const int release = std::min(n - d, small_depth + 1 - d);
+                Record base = best[n - d];
+                explore_prefix(base, n, release, best[n]);
+            }
+            if (best[n].terminal == id && best[n].score > sorted[n].score)
+                sorted[n] = best[n];
+        }
+        // A full pass also polishes the selected table row, including lifts.
+        if (n >= 22) {
+            const auto selected = best[n];
+            grow_start(selected.deck, selected.score, selected.terminal, best[n], 3000);
+            if (best[n].terminal == id && best[n].score > sorted[n].score)
+                sorted[n] = best[n];
         }
     }
     return best;
@@ -184,12 +361,20 @@ std::vector<Record> improve(const std::vector<Record>& original) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 2) {
-            std::cerr << "Usage: chain_seeds INPUT.tsv > OUTPUT.tsv\n";
+        if (argc < 2 || argc > 4) {
+            std::cerr << "Usage: chain_seeds INPUT.tsv [depth_for_N_up_to_72 [depth_for_larger_N]] > OUTPUT.tsv\n";
             return 2;
         }
         const auto original = read_records(argv[1]);
-        const auto best = improve(original);
+        auto depth = [](const char* arg) {
+            std::string value(arg);
+            if (value.size() != 1 || value[0] < '3' || value[0] > '9')
+                throw std::runtime_error("extension depth must be an integer from 3 to 9");
+            return value[0] - '0';
+        };
+        int small_depth = argc >= 3 ? depth(argv[2]) : 6;
+        int large_depth = argc >= 4 ? depth(argv[3]) : 4;
+        const auto best = improve(original, small_depth, large_depth);
         // Independently replay every selected result before emitting any rows.
         int changed = 0;
         for (int n = 1; n <= MAX_N; ++n) {

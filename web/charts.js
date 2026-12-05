@@ -1,18 +1,37 @@
+/** Map a state to the same horizontal coordinate in both charts. */
+export function markerColumn(step, total, width) {
+  return total === 0 ? 0 : Math.round(step * (width - 1) / total);
+}
+
+/**
+ * Assign states to their nearest pixel column, including states 0 and T.
+ * When there are more pixels than states, repeat the nearest state.
+ * Aggregating by maximum preserves peaks in long histories.
+ */
+export function columnRange(column, total, width) {
+  if (width === 1) return [0, total + 1];
+  const scale = total / (width - 1);
+  const start = Math.max(0, Math.min(total, Math.ceil((column - 0.5) * scale)));
+  const end = Math.min(total + 1, Math.ceil((column + 0.5) * scale));
+  if (end > start) return [start, end];
+  const nearest = Math.round(column * scale);
+  return [nearest, nearest + 1];
+}
+
 /** Both series use the same state axis, from state 0 to state T. */
 export function buildBars(history, width) {
   const flips = new Uint16Array(width);
   const fixed = new Uint16Array(width);
   const total = history.length;
   for (let x = 0; x < width; x++) {
-    const scale = total / Math.max(1, width - 1);
-    let start = width === 1 ? 0 : Math.max(0, Math.ceil((x - 0.5) * scale));
-    let end = width === 1 ? total + 1 : Math.min(total + 1, Math.ceil((x + 0.5) * scale));
-    if (end <= start) { start = Math.round(x * scale); end = start + 1; }
+    const [start, end] = columnRange(x, total, width);
     flips[x] = history.maxFlips(start, Math.min(end, total));
     fixed[x] = history.maxFixed(start, end);
   }
   return { flips, fixed, fixedScale: fixed.reduce((m, x) => Math.max(m, x), 1) };
 }
+
+export { buildBars as buildChartBars };
 
 export function drawChart(canvas, bars, step, total, scale, colors) {
   const rect = canvas.getBoundingClientRect();
@@ -26,7 +45,7 @@ export function drawChart(canvas, bars, step, total, scale, colors) {
   ctx.setTransform(pw / width, 0, 0, ph / height, 0, 0);
   ctx.clearRect(0, 0, width, height);
   if (!bars || !scale) return;
-  const marker = total ? Math.round(step / total * (width - 1)) : 0;
+  const marker = markerColumn(step, total, width);
   for (let x = 0; x < width; x++) {
     const h = bars[Math.min(bars.length - 1, Math.floor(x / width * bars.length))] / scale * (height - 4);
     ctx.fillStyle = x < marker ? colors[0] : colors[1];

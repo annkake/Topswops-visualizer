@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { flip, countFixedPoints, simulate, generateDeck } from '../simulation.js';
-import { buildChartBars, columnRange, markerColumn } from '../charts.js';
+import { flip, countFixedPoints, simulate, generateDeck } from '../web/simulation.js';
+import { buildChartBars, columnRange, markerColumn } from '../web/charts.js';
 
 // Independent, straightforward reference implementation.
 const referenceCount = deck => [...deck].filter((value, i) => value === i + 1).length;

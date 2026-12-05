@@ -1,3 +1,5 @@
+import { SEEDS } from './seeds.js';
+
 export const MAX_CARDS = 512;
 export const MAX_INPUT_LENGTH = 4096;
 const STRIDE = 256;
@@ -22,6 +24,36 @@ export function parsePermutation(input) {
   const tokens = input.trim().split(/[\s,、，]+/u);
   if (tokens.some(token => !/^\d+$/u.test(token))) throw new Error('整数を空白またはカンマで区切ってください。');
   return validateDeck(tokens.map(Number));
+}
+
+/** Select the bundled seed with the highest score after lifting to n cards. */
+function bestSeedForSize(n) {
+  if (!Number.isInteger(n) || n < 1 || n > MAX_CARDS) {
+    throw new Error('カード枚数は1〜512の整数を指定してください。');
+  }
+  let best = SEEDS[0];
+  for (const seed of SEEDS) {
+    if (seed.deck.length <= n && seed.score - seed.deck.length > best.score - best.deck.length) {
+      best = seed;
+    }
+  }
+  return best;
+}
+
+/** Achievable score, not a claim about the global record. */
+export function bundledReferenceScore(n) {
+  const seed = bestSeedForSize(n);
+  return seed.score + n - seed.deck.length;
+}
+
+/** Lift a bundled seed by appending and reversing one card at a time. */
+export function generateDeck(n) {
+  const deck = bestSeedForSize(n).deck.slice();
+  for (let k = deck.length + 1; k <= n; k++) {
+    deck.push(k);
+    flip(deck, k);
+  }
+  return deck;
 }
 
 /** Reverse a prefix and return the change in fixed-point count. */
@@ -73,7 +105,7 @@ export class SimulationHistory {
     this.#fixed.append(countFixedPoints(deck));
   }
   get length() { return this.#moves.length; }
-  append(k, deck, fixedCount) {
+  append(k, deck, fixedCount = countFixedPoints(deck)) {
     this.#moves.append(k);
     this.#fixed.append(fixedCount);
     if (this.length % STRIDE === 0) this.#snapshots.push(Uint16Array.from(deck));
@@ -82,6 +114,9 @@ export class SimulationHistory {
   fixedAt(i) { return this.#fixed.at(i); }
   maxFlips(start, end) { return this.#moves.max(start, end); }
   maxFixed(start, end) { return this.#fixed.max(start, end); }
+  fixedCountAt(i) { return this.fixedAt(i); }
+  maxInRange(start, end) { return this.maxFlips(start, end); }
+  maxFixedCountInRange(start, end) { return this.maxFixed(start, end); }
   deckAt(step) {
     const block = Math.floor(step / STRIDE);
     const deck = this.#snapshots[block].slice();

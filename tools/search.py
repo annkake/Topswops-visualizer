@@ -40,7 +40,7 @@ def run_beam(command, output):
         signal.signal(signal.SIGINT, previous)
 
 
-def import_and_chain(path, deck, chain_executable):
+def import_and_chain(path, deck, chain_executable, depths=()):
     """Serialize updates. Preserve the beam improvement even if chaining fails."""
     with records.update_lock(path):
         table = records.read_table(path)
@@ -56,7 +56,7 @@ def import_and_chain(path, deck, chain_executable):
         with tempfile.TemporaryDirectory(prefix='topswops-chain-') as directory:
             candidate = Path(directory) / 'chained.tsv'
             with candidate.open('wb') as stream:
-                subprocess.run([str(chain_executable), str(path)], stdout=stream, check=True)
+                subprocess.run([str(chain_executable), str(path), *map(str, depths)], stdout=stream, check=True)
             improved = records.read_table(candidate)
             if any(improved[n][0] < table[n][0] for n in table):
                 raise ValueError('chaining would decrease an existing record')
@@ -92,6 +92,11 @@ def main():
     parser.add_argument('--beam-width', type=positive, default=1800)
     parser.add_argument('--nodes', type=positive, default=12000)
     parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--chain-depth', type=int, choices=range(3, 10), default=6,
+                        help='maximum cards added per exhaustive chain for N <= 72 (default 6)')
+    parser.add_argument('--large-chain-depth', type=int, choices=range(3, 10), default=4,
+                        help='maximum cards added per exhaustive chain for N > 72 (default 4)')
+    parser.add_argument('--interval-swaps', action='store_true', help='try exchanging labels across long intervals before the beam search (N <= 72)')
     parser.add_argument('--initial', type=Path)
     parser.add_argument('--checkpoint', type=Path, help='keep a user-managed checkpoint instead of the automatic one')
     parser.add_argument('--records', type=Path, default=records.ROOT / 'records.tsv')
@@ -119,6 +124,10 @@ def main():
                    '--checkpoint', str(checkpoint), '--beam-width', str(args.beam_width),
                    '--nodes', str(args.nodes), '--seed', str(args.seed)]
         command += ['--forever'] if args.forever else ['--rounds', str(args.rounds)]
+        if args.interval_swaps:
+            if args.n > 72:
+                raise ValueError('--interval-swaps supports N <= 72')
+            command.append('--interval-swaps')
         if args.initial:
             command += ['--initial', str(args.initial.resolve())]
         # The checkpoint (including its .tmp) has exactly one writer at a time.
@@ -130,7 +139,7 @@ def main():
                 deck = records.read_candidate(output)
                 if len(deck) != args.n:
                     raise ValueError('solver returned a deck of the wrong size')
-                import_and_chain(path, deck, args.chain.resolve())
+                import_and_chain(path, deck, args.chain.resolve(), (args.chain_depth, args.large_chain_depth))
             if automatic:
                 checkpoint.unlink(missing_ok=True)
                 Path(str(checkpoint) + '.tmp').unlink(missing_ok=True)

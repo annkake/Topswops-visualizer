@@ -19,14 +19,18 @@ def validate_deck(deck, n):
         raise ValueError(f'N={n}: expected a permutation of 1..N')
 
 
-def score(deck):
+def replay(deck):
     deck = list(deck)
     steps = 0
     while deck[0] != 1:
         k = deck[0]
         deck[:k] = deck[:k][::-1]
         steps += 1
-    return steps
+    return steps, tuple(deck)
+
+
+def score(deck):
+    return replay(deck)[0]
 
 
 def lift(deck):
@@ -59,14 +63,40 @@ def read_table(path):
                 raise ValueError(f'{path}:{line_no}: {error}') from error
     if set(records) != set(range(1, MAX_N + 1)):
         raise ValueError('record table must contain every N from 1 to 512')
-    # Verify independent records by replay, and lifted rows by the one-move identity.
+    # A chain reaches the smaller deck's verified terminal after exactly its
+    # recorded number of moves. Replay only the new suffix if the whole prefix
+    # satisfies this identity. All other permutations receive a complete replay.
+    terminals = {}
+    ones = {n: deck.index(1) for n, (_, deck) in records.items()}
     for n in range(1, MAX_N + 1):
         value, deck = records[n]
         previous = records.get(n - 1)
         if previous and deck == lift(previous[1]):
             actual = previous[0] + 1
+            terminal = (*terminals[n - 1], n)
         else:
-            actual = score(deck)
+            start, prefix = deck, 0
+            # A few reverse moves may have been prepended to a chain. Peel
+            # those moves and test the exact prefix before using a shortcut.
+            for skipped in range(33):
+                for m in range(n - 1, max(0, n - 10), -1):
+                    base_score, base = records[m]
+                    slot = ones[m]
+                    first = start[slot]
+                    if (first == 1 or first > m) and start[:slot] == base[:slot] and start[slot + 1:m] == base[slot + 1:]:
+                        start = (first, *terminals[m][1:], *start[m:])
+                        prefix += base_score
+                        break
+                else:
+                    k = start[0]
+                    if k != 1 and skipped < 32:
+                        start = start[:k][::-1] + start[k:]
+                        prefix += 1
+                        continue
+                break
+            tail, terminal = replay(start)
+            actual = prefix + tail
+        terminals[n] = terminal
         if actual != value:
             raise ValueError(f'N={n}: score {value} != actual {actual}')
         if previous and value < previous[0] + 1:

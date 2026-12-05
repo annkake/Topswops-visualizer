@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
 <title>Topswops — 反転シミュレータ</title>
-<link rel="stylesheet" href="web/styles.css?v=20261205-layout1">
-<script defer src="web/bootstrap.js?v=20261205-layout1"></script>
+<link rel="stylesheet" href="web/styles.css?v=20261205-search1">
+<script defer src="web/bootstrap.js?v=20261205-search1"></script>
 </head>
 <body>
 <main class="wrap">
@@ -80,6 +80,13 @@
     <button class="btn apply" type="submit">順列を適用</button>
     <button type="button" class="plain sample" id="demo">サンプル</button>
   </form>
+  <hr class="divider">
+  <h2>順列の探索</h2>
+  <div class="inputs">
+    <button type="button" class="btn" id="searchStart" disabled>探索開始</button>
+    <button type="button" class="btn" id="searchApply" disabled>候補を適用</button>
+  </div>
+  <p class="hint" id="searchInfo" role="status">表示中の初期順列から長い手順を探します。</p>
   <button class="btn" id="cancelCalc" type="button" hidden>計算をキャンセル</button>
   <p class="hint" id="progress" hidden></p>
   <div class="message" id="error" role="alert"></div>

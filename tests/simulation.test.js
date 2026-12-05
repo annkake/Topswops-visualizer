@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { flip, generateDeck, parsePermutation, simulate, SimulationHistory } from '../simulation.js';
-import { SEEDS } from '../seeds.js';
+import { flip, generateDeck, parsePermutation, simulate, SimulationHistory } from '../web/simulation.js';
+import { SEEDS } from '../web/seeds.js';
 
 test('permutation validation and input length boundary', () => {
   assert.deepEqual(parsePermutation('3, 1、2'), [3, 1, 2]);
