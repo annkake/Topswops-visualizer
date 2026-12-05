@@ -28,6 +28,17 @@ namespace fs = std::filesystem;
 static volatile std::sig_atomic_t interrupted = 0;
 void interrupt(int) { interrupted = 1; }
 
+// A contiguous run using only flips 2..m is realizable on m cards: in
+// its starting prefix replace labels above m by the missing labels. None
+// of those replacements can affect any flip within the run.
+constexpr Count exact_maxima[] = {
+    0, 0, 1, 2, 4, 7, 10, 16, 22, 30, 38, 51, 65, 80, 101, 113, 139, 159, 191, 221, 249, 282
+};
+
+bool cannot_improve(Count score, int active, Count incumbent) {
+    return active <= 21 && score <= incumbent && exact_maxima[active] <= incumbent - score;
+}
+
 Count number(const std::string& s) {
     Count v = 0;
     const auto end = s.data() + s.size();
@@ -382,7 +393,7 @@ public:
                     // interchangeable for the rest of this reverse search.
                     int largest = n;
                     while (largest > 1 && q[largest - 1] != largest) --largest;
-                    if (largest == 1) continue;
+                    if (largest == 1 || cannot_improve(suffix + depth, largest, best.length)) continue;
                     Deck key(q.begin(), q.begin() + largest);
                     int fixed = 0, opposite = 0;
                     for (int i = 0; i < largest; ++i) {
@@ -466,7 +477,7 @@ public:
                     }
                     int m = n;
                     while (m > 1 && !allowed(child, m)) --m;
-                    if (m == 1) continue;
+                    if (m == 1 || cannot_improve(steps, m, best.length)) continue;
                     // Slots beyond m can never move. Inside it, known labels
                     // above m are equivalent blockers, distinct from blank 0.
                     const Mask active_free = child.free & ((Mask{1} << m) - 1);
@@ -554,6 +565,20 @@ private:
     // A negative byte identifies an unresolved original position. One bit per
     // remaining value makes each exact branch independent without allocation.
     using SmallDeck = std::array<std::int8_t, 64>;
+    // If every unassigned label and every reachable known card fit in the
+    // first m positions, every completion plays entirely inside that prefix.
+    // Use only a proven smaller maximum (OEIS A000375), never a record score.
+    bool bounded_prefix(const SmallDeck& cards, std::uint64_t choices, Count steps) const {
+        int m = 63 - __builtin_clzll(choices); // choices is nonzero; 1 is also free.
+        const int limit = std::min(21, n - 1);
+        if (m > limit || !cannot_improve(steps, m, best.length)) return false;
+        for (int i = 0; i < m; ++i) {
+            m = std::max(m, static_cast<int>(cards[i]));
+            if (m > limit) return false;
+        }
+        return cannot_improve(steps, m, best.length);
+    }
+
     void exact_small(const SmallDeck& cards, Deck& initial, std::uint64_t choices,
                      Count steps, Result& result) {
         if (interrupted) return;
@@ -567,6 +592,7 @@ private:
             }
             return;
         }
+        if (bounded_prefix(cards, choices, steps)) return;
         for (auto rest = choices; rest && !interrupted; rest &= rest - 1) {
             const auto bit = rest & -rest;
             const int k = __builtin_ctzll(bit);

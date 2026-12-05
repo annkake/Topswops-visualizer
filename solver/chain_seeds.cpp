@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <numeric>
 #include <random>
 #include <set>
@@ -213,6 +214,44 @@ void grow_start(Deck deck, Score score, const Deck& terminal, Record& best, int 
     }
 }
 
+// Change the size by inserting a card at any rank and position, or deleting
+// one card and closing the gap in the labels. Sample intermediate states too:
+// a rank change can create a long continuation after the original opening.
+void try_rank_changes(const Record& donor, int n, Record& best) {
+    const int m = static_cast<int>(donor.deck.size());
+    const int window = static_cast<int>(std::min<Score>(donor.score, 160));
+    Deck state = donor.deck, candidate(n);
+    auto evaluate = [&] {
+        auto run = simulate(candidate);
+        if (run.score + 12 >= best.score)
+            grow_start(candidate, run.score, run.terminal, best, 192);
+    };
+    for (int step = 0; step <= window; ++step) {
+        if (step < 4 || step % 12 == 0) {
+            if (n > m) {
+                for (int rank = 1; rank <= n; ++rank) {
+                    candidate[0] = rank;
+                    for (int i = 0; i < m; ++i) candidate[i + 1] = state[i] + (state[i] >= rank);
+                    evaluate();
+                    for (int pos = 1; pos < n; ++pos) {
+                        std::swap(candidate[pos], candidate[pos - 1]);
+                        evaluate();
+                    }
+                }
+            } else {
+                for (int removed : state) {
+                    int pos = 0;
+                    for (int value : state)
+                        if (value != removed) candidate[pos++] = value - (value > removed);
+                    evaluate();
+                }
+            }
+        }
+        if (state.front() == 1) break;
+        std::reverse(state.begin(), state.begin() + state.front());
+    }
+}
+
 // Preserve the early flips of an m-card run while extending it to n cards.
 // Negative slots encode their original positions. A new label is chosen only
 // when a slot reaches the front, so sibling branches share all forced flips.
@@ -328,40 +367,80 @@ void search_tails(const Record& base, int n, std::vector<Deck>& memory, const st
     for (auto& candidate : population) memory.push_back(std::move(candidate.pattern));
 }
 
-// Recover successful tails even when several reverse moves were prepended.
-// Relative labels allow the same assignment to be tested at other sizes.
-constexpr int transfer_depth = 24;
-using Patterns = std::vector<std::set<Deck>>;
+// Rank a tail by the number of moves it actually contributed in its donor.
+// If 1 lies in the new tail, the first flip longer than the old deck is
+// exactly the point where the run of the old deck would have stopped.
+constexpr int transfer_depth = 48;
+constexpr int band_size = 64;
+constexpr int band_count = (MAX_N + band_size - 1) / band_size;
+using PatternList = std::vector<Deck>;
+using PatternBands = std::vector<std::vector<PatternList>>;
 
-Patterns collect_patterns(const std::vector<Record>& records) {
-    Patterns patterns(transfer_depth + 1);
+PatternBands collect_patterns(const std::vector<Record>& records) {
+    using Gains = std::map<Deck, double>;
+    std::vector<std::vector<Gains>> gains(band_count, std::vector<Gains>(transfer_depth + 1));
     for (int n = 2; n <= MAX_N; ++n) {
-        Deck deck = records[n].deck;
-        for (int step = 0; step <= 16; ++step) {
+        const Record& donor = records[n];
+        const int depth = std::min(transfer_depth, n - 1);
+        Deck deck = donor.deck;
+        std::vector<Deck> starts;
+        // Keep the early positions after stripping any prepended reverse moves.
+        for (int t = 0; t < 16 && deck.front() != 1; ++t) {
+            starts.push_back(deck);
+            std::reverse(deck.begin(), deck.begin() + deck.front());
+        }
+        Score step = starts.size();
+        starts.push_back(deck);
+        std::vector<Score> exit(depth + 1, donor.score);
+        int unresolved = depth;
+        while (unresolved && deck.front() != 1) {
+            while (unresolved && deck.front() > n - unresolved) exit[unresolved--] = step;
+            std::reverse(deck.begin(), deck.begin() + deck.front());
+            ++step;
+        }
+        // Visit the skipped positions backwards to maintain each next exit.
+        for (int t = static_cast<int>(starts.size()) - 1; t >= 0; --t) {
+            const Deck& start = starts[t];
             int min_label = n + 1, sum = 0;
             bool has_one = false;
-            for (int d = 1; d < n && d <= transfer_depth; ++d) {
-                const int m = n - d, value = deck[m];
+            for (int d = 1; d <= depth; ++d) {
+                const int m = n - d, value = start[m];
+                if (start.front() > m) exit[d] = t;
                 if (value == 1) has_one = true;
                 else min_label = std::min(min_label, value);
                 sum += value;
                 if (!has_one || min_label <= m) continue;
-                // Among 1 and m+1..n, exactly one new label is outside the tail.
-                int first = 1 + d * (m + 1 + n) / 2 - sum;
-                Deck pattern{first - m};
-                for (int i = m; i < n; ++i) pattern.push_back(deck[i] == 1 ? 0 : deck[i] - m);
-                patterns[d].insert(std::move(pattern));
+                Deck pattern{1 + d * (m + 1 + n) / 2 - sum - m};
+                for (int j = m; j < n; ++j) pattern.push_back(start[j] == 1 ? 0 : start[j] - m);
+                auto& peak = gains[(n-1) / band_size][d][pattern];
+                peak = std::max(peak, static_cast<double>(donor.score - exit[d]) / n);
             }
-            if (deck.front() == 1) break;
-            std::reverse(deck.begin(), deck.begin() + deck.front());
         }
     }
-    return patterns;
+    PatternBands result(band_count, std::vector<PatternList>(transfer_depth + 1));
+    for (int d = 1; d <= transfer_depth; ++d) {
+        std::set<Deck> champions;
+        for (int band = 0; band < band_count; ++band) {
+            const auto& observed = gains[band][d];
+            std::vector<std::pair<Deck, double>> ranked(observed.begin(), observed.end());
+            std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+            if (!ranked.empty()) champions.insert(ranked.front().first);
+            for (std::size_t i = 0; i < std::min<std::size_t>(4, ranked.size()); ++i)
+                result[band][d].push_back(std::move(ranked[i].first));
+        }
+        for (auto& band : result) {
+            auto& patterns = band[d];
+            patterns.insert(patterns.end(), champions.begin(), champions.end());
+            std::sort(patterns.begin(), patterns.end());
+            patterns.erase(std::unique(patterns.begin(), patterns.end()), patterns.end());
+        }
+    }
+    return result;
 }
 
 // Future tails depend only on the terminal layout and the accumulated score.
 // Retain several different layouts, keeping the strongest prefix for each one.
-void transfer_tails(const Patterns& patterns, std::vector<Record>& best) {
+void transfer_tails(const PatternBands& patterns, std::vector<Record>& best) {
     constexpr std::size_t width = 4;
     std::vector<std::vector<Record>> pools(MAX_N + 1);
     for (int n = 1; n <= MAX_N; ++n) {
@@ -389,7 +468,7 @@ void transfer_tails(const Patterns& patterns, std::vector<Record>& best) {
             for (const Record& base : pools[m]) {
                 Deck q = base.terminal;
                 q.resize(n);
-                for (const Deck& pattern : patterns[d]) {
+                for (const Deck& pattern : patterns[(n - 1) / band_size][d]) {
                     q[0] = m + pattern.front();
                     for (int j = 1; j <= d; ++j) q[m + j - 1] = pattern[j] ? m + pattern[j] : 1;
                     const auto run = simulate(q);
@@ -477,6 +556,10 @@ std::vector<Record> improve(const std::vector<Record>& original, int small_depth
         for (int d = extensions + 1; d <= largest_tail && d < n; ++d) {
             search_tails(best[n-d], n, best_patterns[d], best_patterns[d-1], rng, best[n], sorted[n]);
             search_tails(sorted[n-d], n, sorted_patterns[d], sorted_patterns[d-1], rng, best[n], sorted[n]);
+        }
+        if (n >= 22 && n <= 63) {
+            try_rank_changes(best[n - 1], n, best[n]);
+            try_rank_changes(original[n + 1], n, best[n]);
         }
         // For the target range, also allow a few of the base cards to change.
         // Protect progressively shorter prefixes of the same-size incumbent.
