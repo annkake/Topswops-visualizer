@@ -118,6 +118,17 @@ Deck lift(const Deck& base, int n) {
 }
 struct Result { Deck deck; Count length = 0; };
 
+Deck last_moves(const Result& run, Count count) {
+    if (count > run.length) throw std::runtime_error("--keep-suffix exceeds the reference score");
+    Deck p = run.deck, moves;
+    for (Count t = 0; t < run.length; ++t) {
+        const int k = p.front();
+        if (t >= run.length - count) moves.push_back(k);
+        flip(p, k);
+    }
+    return moves;
+}
+
 const std::vector<Deck> seeds = {
     {1},
     {3, 1, 2},
@@ -296,7 +307,7 @@ public:
     // Explore legal predecessors of a chosen point on the trajectory. Values
     // never read in the retained suffix can be reassigned. A predecessor using
     // k exists exactly when position k can contain k before the backward flip.
-    Result backward(Deck p, Count cut) {
+    Result backward(Deck p, Count cut, bool exhaustive = false) {
         for (Count i = 0; i < cut; ++i) flip(p, p.front());
         std::vector<bool> fixed(n + 1);
         fixed[1] = true;
@@ -310,20 +321,26 @@ public:
         for (int& x : p) if (!fixed[x]) x = 0;
         struct Frame { Deck moves; size_t next; int entered; bool assigned; };
         std::vector<Frame> stack;
-        auto frame = [&](int entered, bool assigned) {
+        auto frame = [&](int entered, bool assigned, Count length) {
             Deck choices;
             for (int k = 2; k <= n; ++k)
                 if (p[k-1] == k || (p[k-1] == 0 && !fixed[k])) choices.push_back(k);
-            std::shuffle(choices.begin(), choices.end(), rng);
-            if (choices.size() > 1 && index(3) != 0) {
-                auto smallest = std::min_element(choices.begin(), choices.end());
-                std::iter_swap(smallest, choices.begin());
+            if (exhaustive) {
+                // All later inverse flips stay within the largest possible fixed point.
+                if (!choices.empty() && cannot_improve(length, choices.back(), best.length))
+                    choices.clear();
+            } else {
+                std::shuffle(choices.begin(), choices.end(), rng);
+                if (choices.size() > 1 && index(3) != 0) {
+                    auto smallest = std::min_element(choices.begin(), choices.end());
+                    std::iter_swap(smallest, choices.begin());
+                }
             }
             return Frame{std::move(choices), 0, entered, assigned};
         };
         Result result;
-        stack.push_back(frame(0, false));
-        while (!stack.empty() && budget && !interrupted) {
+        stack.push_back(frame(0, false, suffix));
+        while (!stack.empty() && (exhaustive || budget) && !interrupted) {
             Frame& f = stack.back();
             if (f.next == f.moves.size()) {
                 if (f.entered) {
@@ -337,7 +354,7 @@ public:
             bool assign = p[k-1] == 0;
             if (assign) { p[k-1] = k; fixed[k] = true; }
             flip(p, k);
-            --budget;
+            if (!exhaustive) --budget;
             Count length = suffix + stack.size();
             if (result.deck.empty() || length > result.length) {
                 Deck complete = p;
@@ -349,7 +366,7 @@ public:
                 result = {std::move(complete), length};
                 offer(result.deck, length);
             }
-            stack.push_back(frame(k, assign));
+            stack.push_back(frame(k, assign, length));
         }
         return result;
     }
@@ -664,8 +681,8 @@ int main(int argc, char** argv) {
     try {
         Count size = 0, rounds = 160, nodes = 12000, seed = 1, beam_width = 0;
         bool forever = false, exact = false, supplied = false, exact_tail = false;
-        bool swaps = false;
-        Count tail_cards = 0;
+        bool swaps = false, keep_suffix = false;
+        Count tail_cards = 0, suffix_moves = 0;
         fs::path checkpoint, initial, records_path;
         bool records_explicit = false;
         for (int i = 1; i < argc; ++i) {
@@ -685,8 +702,9 @@ int main(int argc, char** argv) {
             else if (arg == "--interval-swaps") swaps = true;
             else if (arg == "--exact") exact = true;
             else if (arg == "--exact-tail") { exact_tail = true; tail_cards = number(value()); }
+            else if (arg == "--keep-suffix") { keep_suffix = true; suffix_moves = number(value()); }
             else if (arg == "--help") {
-                std::cout << "topswops [N] [--rounds R | --forever | --exact | --exact-tail H] [--nodes B] "
+                std::cout << "topswops [N] [--rounds R | --forever | --exact | --exact-tail H | --keep-suffix MOVES] [--nodes B] "
                              "[--seed S] [--interval-swaps] [--beam-width W] [--checkpoint FILE] [--initial FILE] [--records FILE]\n"
                              "N may also be supplied on stdin. stdout: best permutation. stderr: scores.\n";
                 return 0;
@@ -696,11 +714,13 @@ int main(int argc, char** argv) {
         if (!supplied) { std::string s; std::cin >> s; size = number(s); }
         if (size == 0 || size >= static_cast<Count>(std::numeric_limits<int>::max()))
             throw std::runtime_error("N must be a positive, representable deck size");
-        if (swaps && (exact || exact_tail || size > 72))
+        if (swaps && (exact || exact_tail || keep_suffix || size > 72))
             throw std::runtime_error("--interval-swaps requires a heuristic search with N <= 72");
         if (exact_tail && (exact || forever || tail_cards == 0 || tail_cards > size))
             throw std::runtime_error("--exact-tail needs 1..N free cards and a finite, conditional search");
-        if (!nodes && !exact && !exact_tail) throw std::runtime_error("--nodes must be positive");
+        if (keep_suffix && (exact || exact_tail || forever))
+            throw std::runtime_error("--keep-suffix requires a finite conditional search");
+        if (!nodes && !exact && !exact_tail && !keep_suffix) throw std::runtime_error("--nodes must be positive");
         const int n = static_cast<int>(size);
         std::signal(SIGINT, interrupt);
         std::signal(SIGTERM, interrupt);
@@ -716,7 +736,8 @@ int main(int argc, char** argv) {
         // Read existing user data before writing a new incumbent to this path.
         Deck given;
         if (!initial.empty()) given = read_deck(initial, n);
-        if (!checkpoint.empty() && fs::exists(checkpoint)) add(read_deck(checkpoint, n));
+        const bool resuming = !checkpoint.empty() && fs::exists(checkpoint);
+        if (resuming) add(read_deck(checkpoint, n));
         if (!given.empty()) add(given);
         // The table is read-only during search. Import the checkpoint separately.
         if (!records_explicit && n <= 512 && fs::exists("records.tsv")) records_path = "records.tsv";
@@ -731,7 +752,7 @@ int main(int argc, char** argv) {
             add(read_record(records_path, n));
             // Project longer runs onto this size and extend shorter decks
             // to supply the inverse beam with alternative long suffixes.
-            if (!exact && !exact_tail && (forever || rounds) && n <= 63) {
+            if (!exact && !exact_tail && !keep_suffix && (forever || rounds) && n <= 63) {
                 for (int larger = n + 1; larger <= n + 8; ++larger) {
                     Deck donor = read_record(records_path, larger, false);
                     if (donor.empty()) continue;
@@ -759,7 +780,7 @@ int main(int argc, char** argv) {
         for (const Deck& base : seeds) {
             int m = static_cast<int>(base.size());
             if (m > n) {
-                if (!exact && !exact_tail && (forever || rounds > 0)) {
+                if (!exact && !exact_tail && !keep_suffix && (forever || rounds > 0)) {
                     Deck projected = solver.project(base);
                     if (!projected.empty()) add(std::move(projected));
                 }
@@ -778,13 +799,28 @@ int main(int argc, char** argv) {
         }
         if (strongest_lift && static_cast<int>(strongest_lift->size()) < n) add(lift(*strongest_lift, n));
         if (starts.empty()) add(identity);
+        if (keep_suffix && !given.empty()) {
+            const Deck required = last_moves({given, score(given)}, suffix_moves);
+            auto incompatible = [&](const Result& r) {
+                return r.length < suffix_moves || last_moves(r, suffix_moves) != required;
+            };
+            if (resuming && incompatible(starts.front()))
+                throw std::runtime_error("checkpoint does not share the requested suffix");
+            starts.erase(std::remove_if(starts.begin(), starts.end(), incompatible), starts.end());
+        }
         std::stable_sort(starts.begin(), starts.end(), [](const Result& a, const Result& b) {
             return a.length > b.length;
         });
+        if (keep_suffix && suffix_moves > starts.front().length)
+            throw std::runtime_error("--keep-suffix exceeds the reference score");
         solver.offer(starts.front().deck, starts.front().length);
         if (starts.size() > 36) starts.resize(36);
         if (!given.empty()) starts.push_back({given, score(given)});
-        if (exact_tail) {
+        if (keep_suffix) {
+            solver.backward(solver.best.deck, solver.best.length - suffix_moves, true);
+            if (!interrupted) std::cerr << "optimal with the last " << suffix_moves
+                                        << " moves fixed: " << solver.best.length << '\n';
+        } else if (exact_tail) {
             solver.exact = true;
             const Deck parent = solver.best.deck;
             Count fixed_steps = 0;

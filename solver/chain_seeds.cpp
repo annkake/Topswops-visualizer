@@ -376,7 +376,7 @@ constexpr int band_count = (MAX_N + band_size - 1) / band_size;
 using PatternList = std::vector<Deck>;
 using PatternBands = std::vector<std::vector<PatternList>>;
 
-PatternBands collect_patterns(const std::vector<Record>& records) {
+PatternBands collect_patterns(const std::vector<Record>& records, bool wide) {
     using Gains = std::map<Deck, double>;
     std::vector<std::vector<Gains>> gains(band_count, std::vector<Gains>(transfer_depth + 1));
     for (int n = 2; n <= MAX_N; ++n) {
@@ -417,6 +417,8 @@ PatternBands collect_patterns(const std::vector<Record>& records) {
             }
         }
     }
+    const std::size_t local_count = wide ? 8 : 4;
+    const std::size_t shared_count = wide ? 3 : 1;
     PatternBands result(band_count, std::vector<PatternList>(transfer_depth + 1));
     for (int d = 1; d <= transfer_depth; ++d) {
         std::set<Deck> champions;
@@ -424,8 +426,9 @@ PatternBands collect_patterns(const std::vector<Record>& records) {
             const auto& observed = gains[band][d];
             std::vector<std::pair<Deck, double>> ranked(observed.begin(), observed.end());
             std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-            if (!ranked.empty()) champions.insert(ranked.front().first);
-            for (std::size_t i = 0; i < std::min<std::size_t>(4, ranked.size()); ++i)
+            for (std::size_t i = 0; i < std::min(shared_count, ranked.size()); ++i)
+                champions.insert(ranked[i].first);
+            for (std::size_t i = 0; i < std::min(local_count, ranked.size()); ++i)
                 result[band][d].push_back(std::move(ranked[i].first));
         }
         for (auto& band : result) {
@@ -440,8 +443,7 @@ PatternBands collect_patterns(const std::vector<Record>& records) {
 
 // Future tails depend only on the terminal layout and the accumulated score.
 // Retain several different layouts, keeping the strongest prefix for each one.
-void transfer_tails(const PatternBands& patterns, std::vector<Record>& best) {
-    constexpr std::size_t width = 4;
+void transfer_tails(const PatternBands& patterns, std::vector<Record>& best, std::size_t width) {
     std::vector<std::vector<Record>> pools(MAX_N + 1);
     for (int n = 1; n <= MAX_N; ++n) {
         auto& pool = pools[n];
@@ -480,10 +482,10 @@ void transfer_tails(const PatternBands& patterns, std::vector<Record>& best) {
     }
 }
 
-std::vector<Record> improve(const std::vector<Record>& original, int small_depth, int large_depth) {
+std::vector<Record> improve(const std::vector<Record>& original, int small_depth, int large_depth, bool wide) {
     auto best = original;
     for (int n = MAX_N; n > 21; --n) project_segments(original[n], best);
-    transfer_tails(collect_patterns(original), best);
+    transfer_tails(collect_patterns(original, wide), best, wide ? 12 : 4);
     std::mt19937 rng(42871);
     constexpr int largest_tail = 16;
     std::vector<std::vector<Deck>> best_patterns(largest_tail + 1), sorted_patterns(largest_tail + 1);
@@ -585,11 +587,12 @@ std::vector<Record> improve(const std::vector<Record>& original, int small_depth
 
 int main(int argc, char** argv) {
     try {
+        const bool wide = argc > 1 && std::string(argv[argc - 1]) == "--wide-chain";
+        if (wide) --argc;
         if (argc < 2 || argc > 4) {
-            std::cerr << "Usage: chain_seeds INPUT.tsv [depth_for_N_up_to_72 [depth_for_larger_N]] > OUTPUT.tsv\n";
+            std::cerr << "Usage: chain_seeds INPUT.tsv [depth_for_N_up_to_72 [depth_for_larger_N]] [--wide-chain] > OUTPUT.tsv\n";
             return 2;
         }
-        const auto original = read_records(argv[1]);
         auto depth = [](const char* arg) {
             std::string value(arg);
             if (value.size() != 1 || value[0] < '3' || value[0] > '9')
@@ -598,7 +601,8 @@ int main(int argc, char** argv) {
         };
         int small_depth = argc >= 3 ? depth(argv[2]) : 6;
         int large_depth = argc >= 4 ? depth(argv[3]) : 4;
-        const auto best = improve(original, small_depth, large_depth);
+        const auto original = read_records(argv[1]);
+        const auto best = improve(original, small_depth, large_depth, wide);
         // Independently replay every selected result before emitting any rows.
         int changed = 0;
         for (int n = 1; n <= MAX_N; ++n) {

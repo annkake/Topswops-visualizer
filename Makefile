@@ -9,7 +9,7 @@ $(BIN)/topswops: solver/topswops.cpp | $(BIN)
 	$(CXX) $(CXXFLAGS) $< -o $@
 $(BIN)/chain_seeds: solver/chain_seeds.cpp | $(BIN)
 	$(CXX) $(CXXFLAGS) $< -o $@
-test:
+test: $(BIN)/topswops
 	npm test
 	python3 -m unittest discover -s tests -p 'test_*.py'
 serve:
