@@ -370,13 +370,12 @@ void search_tails(const Record& base, int n, std::vector<Deck>& memory, const st
 // Rank a tail by the number of moves it actually contributed in its donor.
 // If 1 lies in the new tail, the first flip longer than the old deck is
 // exactly the point where the run of the old deck would have stopped.
-constexpr int transfer_depth = 48;
 constexpr int band_size = 64;
 constexpr int band_count = (MAX_N + band_size - 1) / band_size;
 using PatternList = std::vector<Deck>;
 using PatternBands = std::vector<std::vector<PatternList>>;
 
-PatternBands collect_patterns(const std::vector<Record>& records, bool wide) {
+PatternBands collect_patterns(const std::vector<Record>& records, bool wide, int transfer_depth = 48) {
     using Gains = std::map<Deck, double>;
     std::vector<std::vector<Gains>> gains(band_count, std::vector<Gains>(transfer_depth + 1));
     for (int n = 2; n <= MAX_N; ++n) {
@@ -441,45 +440,95 @@ PatternBands collect_patterns(const std::vector<Record>& records, bool wide) {
     return result;
 }
 
+// In a partially simulated tail, 0 marks the former 1, and -j marks
+// appended slot j. Flips can only touch the prefix exposed so far.
+Deck complete_tail(Deck state, int m, const Deck& pattern) {
+    auto label = [&](int slot) { return pattern[slot] ? m + pattern[slot] : 1; };
+    for (int& card : state)
+        if (card <= 0) card = label(-card);
+    for (int slot = static_cast<int>(state.size()) - m + 1; slot < static_cast<int>(pattern.size()); ++slot)
+        state.push_back(label(slot));
+    return state;
+}
+
+using TailGroup = std::vector<const Deck*>;
+
+// Patterns offering the same value at the next unread slot share every
+// flip up to the following unread slot, even across different deck sizes.
+template<class Accept>
+void replay_tails(const Deck& state, int m, Score score, const TailGroup& tails, const Accept& accept) {
+    if (tails.size() == 1) {
+        const Deck& pattern = *tails.front();
+        auto run = simulate(complete_tail(state, m, pattern));
+        accept(pattern, add_scores(score, run.score), std::move(run.terminal));
+        return;
+    }
+    const int slot = -state.front();
+    std::map<int, TailGroup> branches;
+    for (const Deck* pattern : tails) {
+        const int offset = (*pattern)[slot];
+        if (offset) branches[offset].push_back(pattern);
+        else accept(*pattern, score, complete_tail(state, m, *pattern));
+    }
+    for (const auto& [offset, group] : branches) {
+        Deck next = state;
+        const int flip = m + offset;
+        for (int pos = static_cast<int>(next.size()) + 1; pos <= flip; ++pos)
+            next.push_back(m - pos);
+        next.front() = flip;
+        Score moves = 0;
+        while (next.front() > 0) {
+            std::reverse(next.begin(), next.begin() + next.front());
+            moves = add_scores(moves, 1);
+        }
+        replay_tails(next, m, add_scores(score, moves), group, accept);
+    }
+}
+
 // Future tails depend only on the terminal layout and the accumulated score.
-// Retain several different layouts, keeping the strongest prefix for each one.
+template<class MakeDeck>
+void admit_terminal(std::vector<Record>& pool, std::size_t width, Score score, Deck terminal, MakeDeck make_deck) {
+    if (pool.size() == width && score <= pool.back().score) return;
+    auto same = std::find_if(pool.begin(), pool.end(), [&](const Record& r) { return r.terminal == terminal; });
+    if (same != pool.end()) {
+        if (score <= same->score) return;
+        pool.erase(same);
+    } else if (pool.size() == width) {
+        pool.pop_back();
+    }
+    auto at = std::upper_bound(pool.begin(), pool.end(), score,
+                               [](Score s, const Record& r) { return s > r.score; });
+    pool.insert(at, {score, make_deck(), std::move(terminal)});
+}
+
 void transfer_tails(const PatternBands& patterns, std::vector<Record>& best, std::size_t width) {
     std::vector<std::vector<Record>> pools(MAX_N + 1);
-    for (int n = 1; n <= MAX_N; ++n) {
-        auto& pool = pools[n];
-        pool.push_back(best[n]);
-        auto admit = [&](Score score, const Deck& terminal, const auto& make_deck) {
-            if (pool.size() == width && score <= pool.back().score) return;
-            auto it = std::find_if(pool.begin(), pool.end(), [&](const Record& r) { return r.terminal == terminal; });
-            if (it != pool.end() && score <= it->score) return;
-            Record record{score, make_deck(), terminal};
-            if (it != pool.end()) *it = std::move(record);
-            else if (pool.size() == width) pool.back() = std::move(record);
-            else pool.push_back(std::move(record));
-            std::stable_sort(pool.begin(), pool.end(), [](const Record& a, const Record& b) { return a.score > b.score; });
-        };
-        if (n > 1) {
-            for (const Record& base : pools[n - 1]) {
-                Deck terminal = base.terminal;
-                terminal.push_back(n);
-                admit(add_scores(base.score, 1), terminal, [&] { return lift(base.deck); });
-            }
+    for (int n = 1; n <= MAX_N; ++n) pools[n].push_back(best[n]);
+    for (int m = 1; m < MAX_N; ++m) {
+        best[m] = pools[m].front();
+        TailGroup tails;
+        const int depth = std::min(MAX_N - m, static_cast<int>(patterns.front().size()) - 1);
+        for (int d = 1; d <= depth; ++d)
+            for (const Deck& pattern : patterns[(m + d - 1) / band_size][d])
+                tails.push_back(&pattern);
+
+        for (const Record& base : pools[m]) {
+            Deck terminal = base.terminal;
+            terminal.push_back(m + 1);
+            admit_terminal(pools[m + 1], width, add_scores(base.score, 1), std::move(terminal),
+                           [&] { return lift(base.deck); });
+
+            Deck state = base.terminal;
+            state.front() = 0;
+            replay_tails(state, m, base.score, tails, [&](const Deck& pattern, Score score, Deck end) {
+                const int n = m + static_cast<int>(pattern.size()) - 1;
+                admit_terminal(pools[n], width, score, std::move(end),
+                               [&] { return chain(base, complete_tail(state, m, pattern)); });
+            });
         }
-        for (int d = 1; d < n && d <= transfer_depth; ++d) {
-            const int m = n - d;
-            for (const Record& base : pools[m]) {
-                Deck q = base.terminal;
-                q.resize(n);
-                for (const Deck& pattern : patterns[(n - 1) / band_size][d]) {
-                    q[0] = m + pattern.front();
-                    for (int j = 1; j <= d; ++j) q[m + j - 1] = pattern[j] ? m + pattern[j] : 1;
-                    const auto run = simulate(q);
-                    admit(add_scores(base.score, run.score), run.terminal, [&] { return chain(base, q); });
-                }
-            }
-        }
-        if (pool.front().score > best[n].score) best[n] = pool.front();
+        pools[m].clear();
     }
+    best[MAX_N] = pools[MAX_N].front();
 }
 
 std::vector<Record> improve(const std::vector<Record>& original, int small_depth, int large_depth, bool wide) {
@@ -587,10 +636,12 @@ std::vector<Record> improve(const std::vector<Record>& original, int small_depth
 
 int main(int argc, char** argv) {
     try {
+        const bool long_tails = argc == 3 && std::string(argv[2]) == "--long-tails";
         const bool wide = argc > 1 && std::string(argv[argc - 1]) == "--wide-chain";
-        if (wide) --argc;
+        if (wide || long_tails) --argc;
         if (argc < 2 || argc > 4) {
-            std::cerr << "Usage: chain_seeds INPUT.tsv [depth_for_N_up_to_72 [depth_for_larger_N]] [--wide-chain] > OUTPUT.tsv\n";
+            std::cerr << "Usage: chain_seeds INPUT.tsv [depth_for_N_up_to_72 [depth_for_larger_N]] [--wide-chain] > OUTPUT.tsv\n"
+                         "       chain_seeds INPUT.tsv --long-tails > OUTPUT.tsv\n";
             return 2;
         }
         auto depth = [](const char* arg) {
@@ -602,12 +653,15 @@ int main(int argc, char** argv) {
         int small_depth = argc >= 3 ? depth(argv[2]) : 6;
         int large_depth = argc >= 4 ? depth(argv[3]) : 4;
         const auto original = read_records(argv[1]);
-        const auto best = improve(original, small_depth, large_depth, wide);
+        auto best = original;
+        if (long_tails) transfer_tails(collect_patterns(original, true, 80), best, 16);
+        else best = improve(original, small_depth, large_depth, wide);
         // Independently replay every selected result before emitting any rows.
         int changed = 0;
         for (int n = 1; n <= MAX_N; ++n) {
             validate(best[n].deck, n);
-            if (simulate(best[n].deck).score != best[n].score || best[n].score < original[n].score)
+            const auto replay = simulate(best[n].deck);
+            if (replay.score != best[n].score || replay.terminal != best[n].terminal || best[n].score < original[n].score)
                 throw std::logic_error("output verification failed at N=" + std::to_string(n));
             changed += best[n].score > original[n].score;
         }

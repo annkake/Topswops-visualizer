@@ -79,8 +79,8 @@ def read_table(path):
             # A few reverse moves may have been prepended to a chain. Peel
             # those moves and test the exact prefix before using a shortcut.
             for skipped in range(33):
-                # Reused tails can add up to 48 cards in one chain.
-                for m in range(n - 1, max(0, n - 49), -1):
+                # The long-tail search can attach up to 80 cards in one chain.
+                for m in range(n - 1, max(0, n - 81), -1):
                     base_score, base = records[m]
                     slot = ones[m]
                     first = start[slot]
