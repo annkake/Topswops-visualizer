@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify and update the public Topswops record table (standard library only)."""
 import argparse
+from array import array
 from contextlib import contextmanager
 from pathlib import Path
 import os
@@ -20,11 +21,13 @@ def validate_deck(deck, n):
 
 
 def replay(deck):
-    deck = list(deck)
+    # Card labels fit in unsigned shorts. Copy a reversed prefix directly
+    # from the compact array, with a single slice instead of two list copies.
+    deck = array('H', deck)
     steps = 0
     while deck[0] != 1:
         k = deck[0]
-        deck[:k] = deck[:k][::-1]
+        deck[:k] = deck[k - 1::-1]
         steps += 1
     return steps, tuple(deck)
 
@@ -44,7 +47,8 @@ def validate_score(n, value):
         raise ValueError(f'N={n}: record must equal verified maximum {EXACT[n - 1]}')
 
 
-def read_table(path):
+def read_table(path, *, verified=None):
+    """Validate the table, optionally reusing exact rows verified by this caller."""
     records = {}
     with path.open(encoding='ascii') as stream:
         for line_no, line in enumerate(stream, 1):
@@ -70,8 +74,12 @@ def read_table(path):
     ones = {n: deck.index(1) for n, (_, deck) in records.items()}
     for n in range(1, MAX_N + 1):
         value, deck = records[n]
+        row = (value, deck)
+        cached = verified.get(n) if verified is not None else None
         previous = records.get(n - 1)
-        if previous and deck == lift(previous[1]):
+        if cached is not None and cached[0] == row:
+            actual, terminal = value, cached[1]
+        elif previous and deck == lift(previous[1]):
             actual = previous[0] + 1
             terminal = (*terminals[n - 1], n)
         else:
@@ -102,6 +110,8 @@ def read_table(path):
             raise ValueError(f'N={n}: score {value} != actual {actual}')
         if previous and value < previous[0] + 1:
             raise ValueError(f'N={n}: record is weaker than the preceding lifted record')
+        if verified is not None:
+            verified[n] = (row, terminal)
     return records
 
 

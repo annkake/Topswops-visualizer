@@ -208,6 +208,7 @@ public:
     Result best;
     Count budget = 0;
     bool exact = false;
+    bool diverse_beam = false;
 
     Solver(int size, Count seed, fs::path save) : n(size), rng(seed), checkpoint(std::move(save)) {}
     int index(int size) { return std::uniform_int_distribution<int>(0, size - 1)(rng); }
@@ -307,17 +308,14 @@ public:
     // Explore legal predecessors of a chosen point on the trajectory. Values
     // never read in the retained suffix can be reassigned. A predecessor using
     // k exists exactly when position k can contain k before the backward flip.
-    Result backward(Deck p, Count cut, bool exhaustive = false) {
+    Result backward(const Deck& start, Count cut, bool exhaustive = false) {
+        Deck p = start;
         for (Count i = 0; i < cut; ++i) flip(p, p.front());
         std::vector<bool> fixed(n + 1);
         fixed[1] = true;
-        Deck q = p;
-        Count suffix = 0;
-        while (q.front() != 1) {
-            fixed[q.front()] = true;
-            flip(q, q.front());
-            ++suffix;
-        }
+        const auto& trace = suffix_trace(start, p, cut);
+        const Count suffix = trace.end - cut;
+        for (int k = 2; k <= n; ++k) fixed[k] = trace.last_use[k] > cut;
         for (int& x : p) if (!fixed[x]) x = 0;
         struct Frame { Deck moves; size_t next; int entered; bool assigned; };
         std::vector<Frame> stack;
@@ -375,7 +373,7 @@ public:
     // injected at every layer, so later pruning cannot discard every route
     // that follows the parent's long, already verified suffix.
     void reverse_beam(const Result& parent, Count cut, std::size_t width) {
-        struct Node { Deck cards; std::int64_t rank; };
+        struct Node { Deck cards; std::int64_t rank; int largest; };
         struct Hash {
             std::size_t operator()(const Deck& p) const noexcept {
                 std::size_t h = 0;
@@ -391,9 +389,9 @@ public:
         }
         const Count suffix = parent.length - cut;
         const int weight = 5 + index(46), noise = 50 + index(800);
-        std::vector<Node> layer{{reference, 0}};
+        std::vector<Node> layer{{reference, 0, n}};
         for (Count depth = 1; !interrupted && (!layer.empty() || depth <= cut); ++depth) {
-            if (depth > 1 && depth <= cut) layer.push_back({reference, 0});
+            if (depth > 1 && depth <= cut) layer.push_back({reference, 0, n});
             if (depth <= cut) flip(reference, moves[cut - depth]);
             std::unordered_set<Deck, Hash> seen;
             std::vector<Node> next;
@@ -421,14 +419,10 @@ public:
                     if (!seen.insert(std::move(key)).second) continue;
                     auto rank = std::int64_t(weight) * largest + 105LL * fixed
                               + 20LL * opposite + index(noise);
-                    next.push_back({std::move(q), rank});
+                    next.push_back({std::move(q), rank, largest});
                 }
             }
-            if (next.size() > width) {
-                auto better = [](const Node& a, const Node& b) { return a.rank > b.rank; };
-                std::nth_element(next.begin(), next.begin() + width, next.end(), better);
-                next.resize(width);
-            }
+            retain_beam(next, width);
             layer.swap(next);
         }
     }
@@ -441,6 +435,8 @@ public:
         struct Node {
             std::array<unsigned char, 64> cards{};
             Mask free = 0;
+            Mask choices = 0;
+            int largest = 1;
             int rank = 0;
         };
         const auto bit = [](int k) { return Mask{1} << (k - 1); };
@@ -449,12 +445,11 @@ public:
             moves.push_back(pivot[0]);
             flip(pivot, pivot[0]);
         }
-        Mask available = (Mask{1} << n) - 2; // 1 terminates the protected suffix.
-        Deck q = pivot;
-        while (q[0] != 1) {
-            available &= ~bit(q[0]);
-            flip(q, q[0]);
-        }
+        Mask available = 0;
+        const auto& trace = suffix_trace(parent.deck, pivot, cut);
+        // 1 terminates the protected suffix and is always assigned.
+        for (int k = 2; k <= n; ++k)
+            if (trace.last_use[k] <= cut) available |= bit(k);
         Node reference;
         reference.free = available;
         for (int i = 0; i < n; ++i)
@@ -470,19 +465,38 @@ public:
             int v = node.cards[k - 1];
             return v == k || (v == 0 && (node.free & bit(k)));
         };
+        auto update_reference_choices = [&](Node& node) {
+            node.choices = 0;
+            node.largest = 1;
+            for (int k = 2; k <= n; ++k) {
+                if (allowed(node, k)) {
+                    node.choices |= bit(k);
+                    node.largest = k;
+                }
+            }
+        };
+        update_reference_choices(reference);
         const int weight = 8 + index(28), noise = 80 + index(450);
         std::vector<Node> layer{reference};
         for (Count depth = 1; !interrupted && (!layer.empty() || depth <= cut); ++depth) {
             if (depth > 1 && depth <= cut) layer.push_back(reference);
-            if (depth <= cut) undo(reference, moves[cut - depth]);
+            if (depth <= cut) {
+                undo(reference, moves[cut - depth]);
+                update_reference_choices(reference);
+            }
             std::vector<Node> next;
             std::unordered_set<std::string> seen;
+            const auto steps = parent.length - cut + depth;
             for (const auto& node : layer) {
-                for (int k = 2; k <= n; ++k) {
-                    if (!allowed(node, k)) continue;
+                for (Mask choices = node.choices; choices; choices &= choices - 1) {
+#if defined(__GNUC__) || defined(__clang__)
+                    const int k = __builtin_ctzll(choices) + 1;
+#else
+                    int k = 2;
+                    while (!(choices & bit(k))) ++k;
+#endif
                     Node child = node;
                     undo(child, k);
-                    const auto steps = parent.length - cut + depth;
                     if (steps > best.length) {
                         Deck full(child.cards.begin(), child.cards.begin() + n);
                         int unused = 1;
@@ -492,32 +506,37 @@ public:
                         }
                         offer(full, steps);
                     }
-                    int m = n;
+                    // Positions above the largest allowed move stay untouched;
+                    // the set of unassigned labels can only shrink.
+                    int m = node.largest;
                     while (m > 1 && !allowed(child, m)) --m;
                     if (m == 1 || cannot_improve(steps, m, best.length)) continue;
                     // Slots beyond m can never move. Inside it, known labels
                     // above m are equivalent blockers, distinct from blank 0.
                     const Mask active_free = child.free & ((Mask{1} << m) - 1);
-                    std::string key(reinterpret_cast<const char*>(&active_free), sizeof(active_free));
+                    std::string key(sizeof(active_free) + m, '\0');
+                    std::memcpy(key.data(), &active_free, sizeof(active_free));
                     int fixed = 0, diagonal = 0, options = 0;
+                    Mask next_choices = 0;
                     for (int i = 0; i < m; ++i) {
                         int v = child.cards[i];
-                        key.push_back(static_cast<char>(v > m ? 64 : v));
-                        fixed += i > 0 && v == i + 1;
+                        key[sizeof(active_free) + i] = static_cast<char>(v > m ? 64 : v);
+                        const bool is_fixed = i > 0 && v == i + 1;
+                        const bool can_assign = i > 0 && v == 0 && (active_free & bit(i + 1));
+                        fixed += is_fixed;
                         diagonal += v == m - i;
-                        options += i > 0 && v == 0 && (active_free & bit(i + 1));
+                        options += can_assign;
+                        if (is_fixed || can_assign) next_choices |= bit(i + 1);
                     }
                     if (!seen.insert(std::move(key)).second) continue;
+                    child.choices = next_choices;
+                    child.largest = m;
                     child.rank = weight * m + 102 * fixed + 21 * diagonal + 52 * options + index(noise);
                     next.push_back(child);
                 }
                 if (interrupted) return;
             }
-            if (next.size() > width) {
-                auto better = [](const Node& a, const Node& b) { return a.rank > b.rank; };
-                std::nth_element(next.begin(), next.begin() + width, next.end(), better);
-                next.resize(width);
-            }
+            retain_beam(next, width);
             layer.swap(next);
         }
     }
@@ -578,6 +597,83 @@ public:
     }
 
 private:
+    struct SuffixTrace {
+        Deck start;
+        std::vector<Count> last_use;
+        Count first;
+        Count end;
+    };
+    std::vector<SuffixTrace> traces;
+
+    // A label is read in the protected suffix iff its last use follows cut.
+    // Keep four recent parents, extending a trace only for an earlier cut.
+    const SuffixTrace& suffix_trace(const Deck& start, const Deck& pivot, Count cut) {
+        auto found = std::find_if(traces.begin(), traces.end(),
+                                  [&](const SuffixTrace& trace) { return trace.start == start; });
+        if (found == traces.end()) {
+            if (traces.size() == 4) traces.erase(traces.begin());
+            Deck state = pivot;
+            std::vector<Count> last_use(n + 1);
+            Count step = cut;
+            while (state.front() != 1) {
+                const int k = state.front();
+                last_use[k] = ++step;
+                flip(state, k);
+            }
+            traces.push_back({start, std::move(last_use), cut, step});
+        } else {
+            std::rotate(found, found + 1, traces.end());
+            auto& trace = traces.back();
+            if (cut < trace.first) {
+                Deck state = pivot;
+                for (Count step = cut; step < trace.first;) {
+                    const int k = state.front();
+                    trace.last_use[k] = std::max(trace.last_use[k], ++step);
+                    flip(state, k);
+                }
+                trace.first = cut;
+            }
+        }
+        return traces.back();
+    }
+
+    template<class Node>
+    void retain_beam(std::vector<Node>& candidates, std::size_t width) const {
+        if (candidates.size() <= width) return;
+        auto better = [](const Node& a, const Node& b) { return a.rank > b.rank; };
+        const auto reserve = diverse_beam ? width / 4 : 0;
+        const auto elite = width - reserve;
+        std::nth_element(candidates.begin(), candidates.begin() + elite, candidates.end(), better);
+        if (!reserve) {
+            candidates.resize(width);
+            return;
+        }
+        // Keep the best three quarters overall. Split the remaining slots
+        // among bands of the largest legal inverse flip.
+        std::array<std::vector<Node>, 8> bands;
+        for (auto it = candidates.begin() + elite; it != candidates.end(); ++it) {
+            auto band = static_cast<Count>(it->largest - 1) * bands.size() / n;
+            bands[band].push_back(std::move(*it));
+        }
+        candidates.resize(elite);
+        std::size_t occupied = std::count_if(bands.begin(), bands.end(), [](const auto& band) { return !band.empty(); });
+        std::vector<Node> remaining;
+        for (auto& band : bands) {
+            if (band.empty()) continue;
+            const auto quota = (width - candidates.size()) / occupied--;
+            const auto keep = std::min(quota, band.size());
+            if (keep < band.size())
+                std::nth_element(band.begin(), band.begin() + keep, band.end(), better);
+            for (std::size_t i = 0; i < band.size(); ++i)
+                (i < keep ? candidates : remaining).push_back(std::move(band[i]));
+        }
+        const auto missing = width - candidates.size();
+        if (missing) {
+            std::nth_element(remaining.begin(), remaining.begin() + missing, remaining.end(), better);
+            for (std::size_t i = 0; i < missing; ++i) candidates.push_back(std::move(remaining[i]));
+        }
+    }
+
 #if defined(__GNUC__) || defined(__clang__)
     // A negative byte identifies an unresolved original position. One bit per
     // remaining value makes each exact branch independent without allocation.
@@ -681,7 +777,7 @@ int main(int argc, char** argv) {
     try {
         Count size = 0, rounds = 160, nodes = 12000, seed = 1, beam_width = 0;
         bool forever = false, exact = false, supplied = false, exact_tail = false;
-        bool swaps = false, keep_suffix = false;
+        bool swaps = false, keep_suffix = false, diverse_beam = false;
         Count tail_cards = 0, suffix_moves = 0;
         fs::path checkpoint, initial, records_path;
         bool records_explicit = false;
@@ -695,6 +791,7 @@ int main(int argc, char** argv) {
             else if (arg == "--nodes") nodes = number(value());
             else if (arg == "--seed") seed = number(value());
             else if (arg == "--beam-width") beam_width = number(value());
+            else if (arg == "--diverse-beam") diverse_beam = true;
             else if (arg == "--checkpoint") checkpoint = value();
             else if (arg == "--initial") initial = value();
             else if (arg == "--records") { records_path = value(); records_explicit = true; }
@@ -705,7 +802,7 @@ int main(int argc, char** argv) {
             else if (arg == "--keep-suffix") { keep_suffix = true; suffix_moves = number(value()); }
             else if (arg == "--help") {
                 std::cout << "topswops [N] [--rounds R | --forever | --exact | --exact-tail H | --keep-suffix MOVES] [--nodes B] "
-                             "[--seed S] [--interval-swaps] [--beam-width W] [--checkpoint FILE] [--initial FILE] [--records FILE]\n"
+                             "[--seed S] [--interval-swaps] [--beam-width W] [--diverse-beam] [--checkpoint FILE] [--initial FILE] [--records FILE]\n"
                              "N may also be supplied on stdin. stdout: best permutation. stderr: scores.\n";
                 return 0;
             } else if (!supplied) { size = number(arg); supplied = true; }
@@ -725,6 +822,7 @@ int main(int argc, char** argv) {
         std::signal(SIGINT, interrupt);
         std::signal(SIGTERM, interrupt);
         Solver solver(n, seed, checkpoint);
+        solver.diverse_beam = diverse_beam;
         Deck identity(n);
         std::iota(identity.begin(), identity.end(), 1);
         std::vector<Result> starts;

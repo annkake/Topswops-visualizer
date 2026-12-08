@@ -70,5 +70,18 @@ class RecordTests(unittest.TestCase):
         with self.assertRaises(ValueError): records.offer(self.original.copy(), (1,1))
         with self.assertRaises(ValueError): records.validate_score(5, 8)
 
+    def test_verification_cache_rejects_a_different_deck_with_the_same_score(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'table.tsv'
+            table = self.baseline()
+            records.write_table(path, table)
+            verified = {}
+            self.assertEqual(records.read_table(path, verified=verified), table)
+            self.assertEqual(records.read_table(path, verified=verified), table)
+            table[22] = (table[22][0], tuple(range(1, 23)))
+            records.write_table(path, table)
+            with self.assertRaisesRegex(ValueError, 'N=22: score'):
+                records.read_table(path, verified=verified)
+
 
 if __name__ == '__main__': unittest.main()

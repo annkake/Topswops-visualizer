@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import records
@@ -83,6 +84,41 @@ class SearchPipelineTests(unittest.TestCase):
             with patch.object(sys, 'argv', argv), patch.object(search, 'run_beam', side_effect=beam), patch.object(search, 'import_and_chain'):
                 self.assertEqual(search.main(), 0)
             self.assertTrue(checkpoint.exists())
+
+    def test_parallel_beam_splits_work_and_preserves_the_best_checkpoint(self):
+        for failure in (False, True):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                checkpoint = root / 'start.txt'
+                checkpoint.write_text('2 1 3\n')
+                command = ['solver', '3', '--checkpoint', str(checkpoint),
+                           '--rounds', '5', '--seed', str(2**64 - 1), '--interval-swaps']
+                args = SimpleNamespace(jobs=2, forever=False, rounds=5,
+                                       seed=2**64 - 1, interval_swaps=True, n=3)
+
+                def workers(commands):
+                    first, second = commands
+                    self.assertIn('--interval-swaps', first[0])
+                    self.assertNotIn('--interval-swaps', second[0])
+                    self.assertEqual([c[c.index('--rounds') + 1] for c, _ in commands], ['3', '2'])
+                    self.assertEqual([c[c.index('--seed') + 1] for c, _ in commands], [str(2**64 - 1), '0'])
+                    paths = [Path(c[c.index('--checkpoint') + 1]) for c, _ in commands]
+                    self.assertEqual(len(set(paths + [checkpoint])), 3)
+                    self.assertTrue(all(p.read_text() == '2 1 3\n' for p in paths))
+                    paths[1].write_text('2 3 1\n')
+                    if failure:
+                        raise subprocess.CalledProcessError(1, first[0])
+                    first[1].write_text('2 1 3\n')
+                    second[1].write_text('2 3 1\n')
+                    return 2
+
+                with patch.object(search, 'run_workers', side_effect=workers):
+                    if failure:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            search.parallel_beam(command, checkpoint, root, args)
+                    else:
+                        self.assertEqual(search.parallel_beam(command, checkpoint, root, args), (2, 3, 1))
+                self.assertEqual(checkpoint.read_text(), '2 3 1\n')
 
 
 if __name__ == '__main__':

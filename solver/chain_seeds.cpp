@@ -656,11 +656,13 @@ int main(int argc, char** argv) {
         auto best = original;
         if (long_tails) transfer_tails(collect_patterns(original, true, 80), best, 16);
         else best = improve(original, small_depth, large_depth, wide);
-        // Independently replay every selected result before emitting any rows.
+        // The input was replayed when read. Replay each changed permutation.
         int changed = 0;
         for (int n = 1; n <= MAX_N; ++n) {
             validate(best[n].deck, n);
-            const auto replay = simulate(best[n].deck);
+            const auto replay = best[n].deck == original[n].deck
+                ? Run{original[n].score, original[n].terminal}
+                : simulate(best[n].deck);
             if (replay.score != best[n].score || replay.terminal != best[n].terminal || best[n].score < original[n].score)
                 throw std::logic_error("output verification failed at N=" + std::to_string(n));
             changed += best[n].score > original[n].score;
