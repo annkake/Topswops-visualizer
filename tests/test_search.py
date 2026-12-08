@@ -30,7 +30,7 @@ class SearchPipelineTests(unittest.TestCase):
                  patch.object(records, 'write_table') as write, \
                  patch.object(subprocess, 'run', side_effect=subprocess.CalledProcessError(1, ['chain'])):
                 with self.assertRaises(subprocess.CalledProcessError):
-                    search.import_and_chain(path, (1,), Path('chain'))
+                    search.import_and_chain(path, [(1,)], Path('chain'))
                 write.assert_called_once_with(path, {1: (1, (1,))})
             self.assertFalse(Path(str(path) + '.lock').exists())
 
@@ -43,7 +43,7 @@ class SearchPipelineTests(unittest.TestCase):
                  patch.object(records, 'write_table') as write, \
                  patch.object(subprocess, 'run'):
                 with self.assertRaisesRegex(ValueError, 'decrease'):
-                    search.import_and_chain(path, (1,), Path('chain'))
+                    search.import_and_chain(path, [(1,)], Path('chain'))
                 write.assert_not_called()
             self.assertFalse(Path(str(path) + '.lock').exists())
 
@@ -94,7 +94,7 @@ class SearchPipelineTests(unittest.TestCase):
                 command = ['solver', '3', '--checkpoint', str(checkpoint),
                            '--rounds', '5', '--seed', str(2**64 - 1), '--interval-swaps']
                 args = SimpleNamespace(jobs=2, forever=False, rounds=5,
-                                       seed=2**64 - 1, interval_swaps=True, n=3)
+                                       seed=2**64 - 1, interval_swaps=True)
 
                 def workers(commands):
                     first, second = commands
@@ -115,10 +115,44 @@ class SearchPipelineTests(unittest.TestCase):
                 with patch.object(search, 'run_workers', side_effect=workers):
                     if failure:
                         with self.assertRaises(subprocess.CalledProcessError):
-                            search.parallel_beam(command, checkpoint, root, args)
+                            search.parallel_beam(command, checkpoint, root, args, 3)
                     else:
-                        self.assertEqual(search.parallel_beam(command, checkpoint, root, args), (2, 3, 1))
+                        self.assertEqual(search.parallel_beam(command, checkpoint, root, args, 3), (2, 3, 1))
                 self.assertEqual(checkpoint.read_text(), '2 3 1\n')
+
+    def test_multiple_sizes_import_started_tasks_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path, solver, chain = (root / name for name in ('records.tsv', 'solver', 'chain'))
+            for file in (path, solver, chain):
+                file.touch()
+            argv = ['search.py', '3', '2', '4', '--records', str(path), '--solver', str(solver),
+                    '--chain', str(chain), '--jobs', '2', '--rounds', '10', '--seed', '17']
+            with patch.object(records, 'ROOT', root), patch.object(sys, 'argv', argv):
+                checkpoints = [search.default_checkpoint(path, n) for n in (3, 2, 4)]
+                checkpoints[-1].parent.mkdir(parents=True)
+                checkpoints[-1].write_text('4 3 2 1\n')
+
+                def workers(tasks, jobs):
+                    self.assertEqual(jobs, 2)
+                    self.assertEqual([command[1] for command, _ in tasks], ['3', '2', '4'])
+                    for (command, _), checkpoint in zip(tasks, checkpoints):
+                        self.assertEqual(command[command.index('--rounds') + 1], '10')
+                        self.assertEqual(command[command.index('--seed') + 1], '17')
+                        self.assertEqual(command[command.index('--checkpoint') + 1], str(checkpoint))
+                        self.assertTrue(checkpoint.with_suffix('.txt.lock').exists())
+                    for (_, output), checkpoint, deck in zip(tasks, checkpoints, ['2 3 1', '2 1']):
+                        output.write_text(deck + '\n')
+                        checkpoint.write_text(deck + '\n')
+                    return 2
+
+                with patch.object(search, 'run_workers', side_effect=workers), \
+                     patch.object(search, 'import_and_chain') as save:
+                    self.assertEqual(search.main(), 0)
+                    save.assert_called_once_with(path, [(2, 3, 1), (2, 1)], chain, (6, 4), wide_chain=False)
+                self.assertTrue(all(not p.exists() for p in checkpoints[:2]))
+                self.assertEqual(checkpoints[-1].read_text(), '4 3 2 1\n')
+                self.assertTrue(all(not p.with_suffix('.txt.lock').exists() for p in checkpoints))
 
 
 if __name__ == '__main__':

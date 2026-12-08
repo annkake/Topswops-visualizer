@@ -209,24 +209,31 @@ public:
     Count budget = 0;
     bool exact = false;
     bool diverse_beam = false;
+    bool round_checkpoint = false;
+    Count beam_extra_depth = std::numeric_limits<Count>::max();
 
     Solver(int size, Count seed, fs::path save) : n(size), rng(seed), checkpoint(std::move(save)) {}
     int index(int size) { return std::uniform_int_distribution<int>(0, size - 1)(rng); }
     void offer(const Deck& p, Count length) {
         if (!best.deck.empty() && length <= best.length) return;
-        validate(p, n);
-        if (score(p) != length) throw std::logic_error("score verification failed");
+        best = {p, length};
+        if (!round_checkpoint) flush_best();
+    }
+    void flush_best() {
+        if (best.deck.empty() || best.length == saved_length) return;
+        validate(best.deck, n);
+        if (score(best.deck) != best.length) throw std::logic_error("score verification failed");
         if (!checkpoint.empty()) {
             auto temp = checkpoint;
             temp += ".tmp";
             std::ofstream out(temp);
             out.exceptions(std::ios::badbit | std::ios::failbit);
-            write_deck(out, p);
+            write_deck(out, best.deck);
             out.close();
             fs::rename(temp, checkpoint);
         }
-        best = {p, length};
-        std::cerr << "best = " << length << '\n';
+        saved_length = best.length;
+        std::cerr << "best = " << best.length << '\n';
     }
 
     // Between two flips longer than n, the top n positions form a closed deck.
@@ -390,7 +397,8 @@ public:
         const Count suffix = parent.length - cut;
         const int weight = 5 + index(46), noise = 50 + index(800);
         std::vector<Node> layer{{reference, 0, n}};
-        for (Count depth = 1; !interrupted && (!layer.empty() || depth <= cut); ++depth) {
+        for (Count depth = 1; !interrupted && (!layer.empty() || depth <= cut) &&
+             (depth <= cut || depth - cut <= beam_extra_depth); ++depth) {
             if (depth > 1 && depth <= cut) layer.push_back({reference, 0, n});
             if (depth <= cut) flip(reference, moves[cut - depth]);
             std::unordered_set<Deck, Hash> seen;
@@ -478,7 +486,8 @@ public:
         update_reference_choices(reference);
         const int weight = 8 + index(28), noise = 80 + index(450);
         std::vector<Node> layer{reference};
-        for (Count depth = 1; !interrupted && (!layer.empty() || depth <= cut); ++depth) {
+        for (Count depth = 1; !interrupted && (!layer.empty() || depth <= cut) &&
+             (depth <= cut || depth - cut <= beam_extra_depth); ++depth) {
             if (depth > 1 && depth <= cut) layer.push_back(reference);
             if (depth <= cut) {
                 undo(reference, moves[cut - depth]);
@@ -597,6 +606,8 @@ public:
     }
 
 private:
+    Count saved_length = std::numeric_limits<Count>::max();
+
     struct SuffixTrace {
         Deck start;
         std::vector<Count> last_use;
@@ -777,8 +788,9 @@ int main(int argc, char** argv) {
     try {
         Count size = 0, rounds = 160, nodes = 12000, seed = 1, beam_width = 0;
         bool forever = false, exact = false, supplied = false, exact_tail = false;
-        bool swaps = false, keep_suffix = false, diverse_beam = false;
+        bool swaps = false, keep_suffix = false, diverse_beam = false, round_checkpoint = false;
         Count tail_cards = 0, suffix_moves = 0;
+        Count pivot_limit = std::numeric_limits<Count>::max(), beam_extra_depth = pivot_limit;
         fs::path checkpoint, initial, records_path;
         bool records_explicit = false;
         for (int i = 1; i < argc; ++i) {
@@ -791,6 +803,9 @@ int main(int argc, char** argv) {
             else if (arg == "--nodes") nodes = number(value());
             else if (arg == "--seed") seed = number(value());
             else if (arg == "--beam-width") beam_width = number(value());
+            else if (arg == "--pivot-limit") pivot_limit = number(value());
+            else if (arg == "--beam-extra-depth") beam_extra_depth = number(value());
+            else if (arg == "--round-checkpoint") round_checkpoint = true;
             else if (arg == "--diverse-beam") diverse_beam = true;
             else if (arg == "--checkpoint") checkpoint = value();
             else if (arg == "--initial") initial = value();
@@ -802,7 +817,8 @@ int main(int argc, char** argv) {
             else if (arg == "--keep-suffix") { keep_suffix = true; suffix_moves = number(value()); }
             else if (arg == "--help") {
                 std::cout << "topswops [N] [--rounds R | --forever | --exact | --exact-tail H | --keep-suffix MOVES] [--nodes B] "
-                             "[--seed S] [--interval-swaps] [--beam-width W] [--diverse-beam] [--checkpoint FILE] [--initial FILE] [--records FILE]\n"
+                             "[--seed S] [--interval-swaps] [--beam-width W] [--pivot-limit K] [--beam-extra-depth D] [--diverse-beam] "
+                             "[--checkpoint FILE] [--round-checkpoint] [--initial FILE] [--records FILE]\n"
                              "N may also be supplied on stdin. stdout: best permutation. stderr: scores.\n";
                 return 0;
             } else if (!supplied) { size = number(arg); supplied = true; }
@@ -823,6 +839,8 @@ int main(int argc, char** argv) {
         std::signal(SIGTERM, interrupt);
         Solver solver(n, seed, checkpoint);
         solver.diverse_beam = diverse_beam;
+        solver.round_checkpoint = round_checkpoint;
+        solver.beam_extra_depth = beam_extra_depth;
         Deck identity(n);
         std::iota(identity.begin(), identity.end(), 1);
         std::vector<Result> starts;
@@ -912,6 +930,7 @@ int main(int argc, char** argv) {
         if (keep_suffix && suffix_moves > starts.front().length)
             throw std::runtime_error("--keep-suffix exceeds the reference score");
         solver.offer(starts.front().deck, starts.front().length);
+        solver.flush_best();
         if (starts.size() > 36) starts.resize(36);
         if (!given.empty()) starts.push_back({given, score(given)});
         if (keep_suffix) {
@@ -933,6 +952,7 @@ int main(int argc, char** argv) {
             if (swaps) {
                 const auto start = solver.best;
                 solver.interval_swaps(start, beam_width ? static_cast<std::size_t>(beam_width) : 150);
+                solver.flush_best();
             }
             Result walk = solver.best;
             for (Count r = 0; !interrupted && (forever || r < rounds); ++r) {
@@ -940,7 +960,7 @@ int main(int argc, char** argv) {
                     // Copy the parent because improvements replace solver.best.
                     Result parent = solver.best;
                     if (r % 12 == 10) parent = starts[solver.index(static_cast<int>(starts.size()))];
-                    Count horizon = parent.length;
+                    Count horizon = std::min(parent.length, pivot_limit);
                     switch (solver.index(4)) {
                         case 0: horizon = std::min<Count>(horizon, 120); break;
                         case 1: horizon = std::min<Count>(horizon, 400); break;
@@ -951,6 +971,7 @@ int main(int argc, char** argv) {
                         solver.wildcard_beam(parent, pivot, static_cast<std::size_t>(beam_width));
                     else
                         solver.reverse_beam(parent, pivot, static_cast<std::size_t>(beam_width));
+                    solver.flush_best();
                     continue;
                 }
                 solver.budget = nodes;
@@ -964,7 +985,7 @@ int main(int argc, char** argv) {
                     if (solver.index(8) == 0) free = 1 + solver.index(n);
                     candidate = solver.forward(parent.deck, n - free);
                 } else {
-                    Count limit = parent.length;
+                    Count limit = std::min(parent.length, pivot_limit);
                     int mode = solver.index(4);
                     if (mode == 0) limit = std::min<Count>(limit, 20);
                     if (mode == 1) limit = std::min<Count>(limit, 160);
@@ -974,8 +995,10 @@ int main(int argc, char** argv) {
                 if (!candidate.deck.empty() && (candidate.length >= walk.length || solver.index(10) == 0))
                     walk = std::move(candidate);
                 if (r % 24 == 23) walk = solver.best;
+                solver.flush_best();
             }
         }
+        solver.flush_best();
         write_deck(std::cout, solver.best.deck);
         std::cerr << "score = " << solver.best.length << '\n';
     } catch (const std::exception& e) {
