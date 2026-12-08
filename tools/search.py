@@ -237,6 +237,8 @@ def beam_command(args, path, n, checkpoint):
     command += ['--forever'] if args.forever else ['--rounds', str(args.rounds)]
     if args.diverse_beam:
         command.append('--diverse-beam')
+    if args.bound_stats:
+        command.append('--bound-stats')
     if args.interval_swaps:
         command.append('--interval-swaps')
     if args.initial:
@@ -266,6 +268,8 @@ def main():
                         help='maximum concurrent solvers; for one N, divide its rounds among them')
     parser.add_argument('--diverse-beam', action='store_true',
                         help='reserve a quarter of beam slots across bands of legal reverse flip lengths')
+    parser.add_argument('--bound-stats', action='store_true',
+                        help='show the reverse-search pruning and memoization counts')
     parser.add_argument('--nodes', type=positive, default=12000, help='node budget for a non-beam round')
     parser.add_argument('--seed', type=int, default=1, help='unsigned 64-bit seed for the heuristic search')
     parser.add_argument('--chain-depth', type=int, choices=range(3, 10), default=6,
@@ -289,8 +293,8 @@ def main():
         parser.error('omit N with --chain-only')
     if not args.sizes and not args.chain_only:
         parser.error('provide N or --chain-only')
-    if args.chain_only and (args.jobs != 1 or args.diverse_beam):
-        parser.error('--jobs and --diverse-beam apply to the beam search')
+    if args.chain_only and (args.jobs != 1 or args.diverse_beam or args.bound_stats):
+        parser.error('--jobs, --diverse-beam and --bound-stats apply to the beam search')
     if len(set(args.sizes)) != len(args.sizes):
         parser.error('each N may be specified only once')
     if len(args.sizes) > 1:

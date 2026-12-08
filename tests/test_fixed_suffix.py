@@ -52,3 +52,17 @@ class FixedSuffixTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('checkpoint does not share', result.stderr)
             self.assertEqual(checkpoint.read_text(), previous)
+
+    def test_memoized_upper_bound_preserves_conditional_optimum(self):
+        reference = (3, 5, 4, 2, 7, 6, 1)
+        suffix = flips(reference)[-3:]
+        expected = max(len(run) for p in permutations(range(1, 8))
+                       if (run := flips(p))[-3:] == suffix)
+        with tempfile.TemporaryDirectory() as directory:
+            initial = Path(directory) / 'initial.txt'
+            initial.write_text(' '.join(map(str, reference)))
+            result = subprocess.run([SOLVER, '7', '--initial', initial, '--keep-suffix', '3', '--bound-stats'],
+                                    cwd=directory, text=True, capture_output=True, check=True)
+        run = flips(tuple(map(int, result.stdout.split())))
+        self.assertEqual((len(run), run[-3:]), (expected, suffix))
+        self.assertRegex(result.stderr, r'exact=[1-9]\d* memo hits=[1-9]\d*')

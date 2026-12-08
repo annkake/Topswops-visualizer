@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include <unordered_map>
 #include <unordered_set>
 
 using Deck = std::vector<int>;
@@ -35,8 +36,61 @@ constexpr Count exact_maxima[] = {
     0, 0, 1, 2, 4, 7, 10, 16, 22, 30, 38, 51, 65, 80, 101, 113, 139, 159, 191, 221, 249, 282
 };
 
+constexpr Count unbounded = std::numeric_limits<Count>::max();
+constexpr int bound_limit = 93;
+
+constexpr Count add_bound(Count a, Count b) {
+    return a > unbounded - b ? unbounded : a + b;
+}
+
+struct MoveBounds {
+    std::array<Count, bound_limit + 1> by_size{}, by_labels{};
+    std::array<std::array<Count, bound_limit + 1>, bound_limit + 1> by_both{};
+
+    constexpr MoveBounds() {
+        by_labels[1] = 1;
+        for (int k = 2; k <= bound_limit; ++k)
+            by_labels[k] = add_bound(1, add_bound(by_labels[k - 1], by_labels[k - 2]));
+        for (int m = 1; m <= bound_limit; ++m) {
+            // Without a flip of m the interval fits in m-1 cards. Otherwise
+            // both sides fit in m-1, and a nonempty right side after the
+            // flip lets the left side continue by at least one move there.
+            const Count size_bound = m <= 21 ? exact_maxima[m] : add_bound(by_size[m - 1], by_size[m - 1]);
+            for (int k = 1; k < m; ++k) {
+                // The largest flip appears once. If a move follows it, that
+                // move's label was untouched before it and is absent on the
+                // left. The right cannot reuse the largest label.
+                const Count split = k == 1 ? 1
+                    : add_bound(1, add_bound(by_both[m - 1][k - 2], by_both[m - 1][k - 1]));
+                by_both[m][k] = std::min(size_bound, split);
+            }
+            by_size[m] = m <= 21 ? size_bound : by_both[m][m - 1];
+        }
+    }
+
+    Count size(int m) const { return m <= bound_limit ? by_size[m] : unbounded; }
+    Count interval(int m, int labels) const {
+        if (m <= bound_limit) return by_both[m][labels];
+        return labels <= bound_limit ? by_labels[labels] : unbounded;
+    }
+    int first_unprunable_label_count(int m, Count gap) const {
+        // Each row is nondecreasing in its label budget.
+        const auto& row = m <= bound_limit ? by_both[m] : by_labels;
+        const auto end = row.begin() + (m <= bound_limit ? m : bound_limit + 1);
+        return static_cast<int>(std::partition_point(row.begin(), end, [gap](Count bound) {
+            return bound != unbounded && bound <= gap;
+        }) - row.begin());
+    }
+};
+
+constexpr MoveBounds move_bounds;
+
+bool fits_gap(Count bound, Count gap) {
+    return bound != unbounded && bound <= gap;
+}
+
 bool cannot_improve(Count score, int active, Count incumbent) {
-    return active <= 21 && score <= incumbent && exact_maxima[active] <= incumbent - score;
+    return score <= incumbent && fits_gap(move_bounds.size(active), incumbent - score);
 }
 
 Count number(const std::string& s) {
@@ -318,33 +372,36 @@ public:
     Result backward(const Deck& start, Count cut, bool exhaustive = false) {
         Deck p = start;
         for (Count i = 0; i < cut; ++i) flip(p, p.front());
-        std::vector<bool> fixed(n + 1);
+        std::vector<std::uint8_t> fixed(n + 1);
         fixed[1] = true;
         const auto& trace = suffix_trace(start, p, cut);
         const Count suffix = trace.end - cut;
         for (int k = 2; k <= n; ++k) fixed[k] = trace.last_use[k] > cut;
         for (int& x : p) if (!fixed[x]) x = 0;
-        struct Frame { Deck moves; size_t next; int entered; bool assigned; };
+        struct Frame { Deck moves; size_t next; int entered; bool assigned; int active; };
         std::vector<Frame> stack;
-        auto frame = [&](int entered, bool assigned, Count length) {
+        Result result;
+        auto legal = [&](int k) { return p[k - 1] == k || (p[k - 1] == 0 && !fixed[k]); };
+        auto frame = [&](int entered, bool assigned, Count length, int active) {
             Deck choices;
-            for (int k = 2; k <= n; ++k)
-                if (p[k-1] == k || (p[k-1] == 0 && !fixed[k])) choices.push_back(k);
-            if (exhaustive) {
-                // All later inverse flips stay within the largest possible fixed point.
-                if (!choices.empty() && cannot_improve(length, choices.back(), best.length))
-                    choices.clear();
-            } else {
+            while (active > 1 && !legal(active)) --active;
+            // Heuristic callers can use a local winner as the next starting
+            // point even when it falls short of the global record.
+            const Count incumbent = exhaustive ? best.length : result.length;
+            if (active == 1 || prune_reverse(p, active, length, incumbent, [&](int k) { return !fixed[k]; }))
+                return Frame{std::move(choices), 0, entered, assigned, active};
+            for (int k = 2; k <= active; ++k)
+                if (legal(k)) choices.push_back(k);
+            if (!exhaustive) {
                 std::shuffle(choices.begin(), choices.end(), rng);
                 if (choices.size() > 1 && index(3) != 0) {
                     auto smallest = std::min_element(choices.begin(), choices.end());
                     std::iter_swap(smallest, choices.begin());
                 }
             }
-            return Frame{std::move(choices), 0, entered, assigned};
+            return Frame{std::move(choices), 0, entered, assigned, active};
         };
-        Result result;
-        stack.push_back(frame(0, false, suffix));
+        stack.push_back(frame(0, false, suffix, n));
         while (!stack.empty() && (exhaustive || budget) && !interrupted) {
             Frame& f = stack.back();
             if (f.next == f.moves.size()) {
@@ -371,7 +428,7 @@ public:
                 result = {std::move(complete), length};
                 offer(result.deck, length);
             }
-            stack.push_back(frame(k, assign, length));
+            stack.push_back(frame(k, assign, length, f.active));
         }
         return result;
     }
@@ -405,7 +462,7 @@ public:
             std::vector<Node> next;
             for (const Node& parent_node : layer) {
                 if (interrupted) return;
-                for (int k = 2; k <= n; ++k) {
+                for (int k = 2; k <= parent_node.largest; ++k) {
                     if (parent_node.cards[k - 1] != k) continue;
                     Deck q = parent_node.cards;
                     flip(q, k);
@@ -414,9 +471,10 @@ public:
                     // No later reverse move can touch positions beyond the
                     // largest current fixed point. Values above it are also
                     // interchangeable for the rest of this reverse search.
-                    int largest = n;
+                    int largest = parent_node.largest;
                     while (largest > 1 && q[largest - 1] != largest) --largest;
-                    if (largest == 1 || cannot_improve(suffix + depth, largest, best.length)) continue;
+                    if (largest == 1 ||
+                        prune_reverse(q, largest, suffix + depth, best.length, [](int) { return false; })) continue;
                     Deck key(q.begin(), q.begin() + largest);
                     int fixed = 0, opposite = 0;
                     for (int i = 0; i < largest; ++i) {
@@ -519,7 +577,9 @@ public:
                     // the set of unassigned labels can only shrink.
                     int m = node.largest;
                     while (m > 1 && !allowed(child, m)) --m;
-                    if (m == 1 || cannot_improve(steps, m, best.length)) continue;
+                    if (m == 1 ||
+                        prune_reverse(child.cards, m, steps, best.length,
+                                      [&](int k) { return child.free & bit(k); })) continue;
                     // Slots beyond m can never move. Inside it, known labels
                     // above m are equivalent blockers, distinct from blank 0.
                     const Mask active_free = child.free & ((Mask{1} << m) - 1);
@@ -605,7 +665,90 @@ public:
         }
     }
 
+    void print_bound_stats(std::ostream& stream) const {
+        stream << "reverse bounds: size=" << size_prunes << " labels=" << label_prunes
+               << " exact=" << depth_prunes << " memo hits=" << memo_hits
+               << " memo states=" << depth_cache.size() << '\n';
+    }
+
 private:
+    static constexpr int exact_depth_limit = 9;
+    using ReversePrefix = std::array<std::uint8_t, exact_depth_limit>;
+    std::unordered_map<std::uint64_t, std::uint8_t> depth_cache;
+    Count size_prunes = 0, label_prunes = 0, depth_prunes = 0, memo_hits = 0;
+
+    int reverse_depth(const ReversePrefix& p, int active, unsigned free) {
+        auto legal = [&](int k) { return p[k - 1] == k || (p[k - 1] == 0 && (free & (1u << k))); };
+        while (active > 1 && !legal(active)) --active;
+        if (active == 1) return 0;
+        free &= (1u << (active + 1)) - 1;
+
+        // Unassigned slots (0) and blocked cards (1 or > active) differ.
+        // Include both the active length and the unused labels in the key.
+        std::uint64_t key = static_cast<std::uint64_t>((free << 4) | active) << (4 * exact_depth_limit);
+        for (int i = 0; i < active; ++i)
+            key |= static_cast<std::uint64_t>(p[i] > active ? 1u : p[i]) << (4 * i);
+        if (const auto entry = depth_cache.find(key); entry != depth_cache.end()) {
+            ++memo_hits;
+            return entry->second;
+        }
+        int longest = 0;
+        for (int k = 2; k <= active; ++k) {
+            if (!legal(k)) continue;
+            auto next = p;
+            next[k - 1] = k;
+            std::reverse(next.begin(), next.begin() + k);
+            longest = std::max(longest, 1 + reverse_depth(next, active, free & ~(1u << k)));
+        }
+        if (depth_cache.size() < (1u << 17)) depth_cache.emplace(key, longest);
+        return longest;
+    }
+
+    template<class Cards, class IsFree>
+    bool prune_reverse(const Cards& p, int active, Count length, Count incumbent, IsFree is_free) {
+        if (length >= incumbent) return false;
+        const Count gap = incumbent - length;
+        if (fits_gap(move_bounds.size(active), gap)) {
+            ++size_prunes;
+            return true;
+        }
+
+        // Positions beyond the largest legal inverse flip cannot change.
+        // Inside it, only known labels and a completion of the blank slots
+        // can act as flip lengths in the reversed interval.
+        const int first_unprunable = active > 21
+            ? move_bounds.first_unprunable_label_count(active, gap) : active;
+        int labels = 0, blanks = 0;
+        for (int i = 0; i < active; ++i) {
+            const int card = p[i];
+            labels += card > 1 && card <= active;
+            blanks += card == 0;
+            if (labels >= first_unprunable) return false;
+        }
+        if (blanks) {
+            for (int k = 2; k <= active && blanks; ++k) {
+                if (is_free(k)) {
+                    ++labels;
+                    --blanks;
+                }
+            }
+        }
+        if (fits_gap(move_bounds.interval(active, labels), gap)) {
+            ++label_prunes;
+            return true;
+        }
+        if (active > exact_depth_limit) return false;
+        ReversePrefix prefix{};
+        unsigned free = 0;
+        for (int i = 0; i < active; ++i)
+            prefix[i] = p[i] > active ? 1 : p[i];
+        for (int k = 2; k <= active; ++k)
+            if (is_free(k)) free |= 1u << k;
+        if (static_cast<Count>(reverse_depth(prefix, active, free)) > gap) return false;
+        ++depth_prunes;
+        return true;
+    }
+
     Count saved_length = std::numeric_limits<Count>::max();
 
     struct SuffixTrace {
@@ -788,7 +931,7 @@ int main(int argc, char** argv) {
     try {
         Count size = 0, rounds = 160, nodes = 12000, seed = 1, beam_width = 0;
         bool forever = false, exact = false, supplied = false, exact_tail = false;
-        bool swaps = false, keep_suffix = false, diverse_beam = false, round_checkpoint = false;
+        bool swaps = false, keep_suffix = false, diverse_beam = false, round_checkpoint = false, bound_stats = false;
         Count tail_cards = 0, suffix_moves = 0;
         Count pivot_limit = std::numeric_limits<Count>::max(), beam_extra_depth = pivot_limit;
         fs::path checkpoint, initial, records_path;
@@ -806,6 +949,7 @@ int main(int argc, char** argv) {
             else if (arg == "--pivot-limit") pivot_limit = number(value());
             else if (arg == "--beam-extra-depth") beam_extra_depth = number(value());
             else if (arg == "--round-checkpoint") round_checkpoint = true;
+            else if (arg == "--bound-stats") bound_stats = true;
             else if (arg == "--diverse-beam") diverse_beam = true;
             else if (arg == "--checkpoint") checkpoint = value();
             else if (arg == "--initial") initial = value();
@@ -818,7 +962,7 @@ int main(int argc, char** argv) {
             else if (arg == "--help") {
                 std::cout << "topswops [N] [--rounds R | --forever | --exact | --exact-tail H | --keep-suffix MOVES] [--nodes B] "
                              "[--seed S] [--interval-swaps] [--beam-width W] [--pivot-limit K] [--beam-extra-depth D] [--diverse-beam] "
-                             "[--checkpoint FILE] [--round-checkpoint] [--initial FILE] [--records FILE]\n"
+                             "[--checkpoint FILE] [--round-checkpoint] [--bound-stats] [--initial FILE] [--records FILE]\n"
                              "N may also be supplied on stdin. stdout: best permutation. stderr: scores.\n";
                 return 0;
             } else if (!supplied) { size = number(arg); supplied = true; }
@@ -1000,6 +1144,7 @@ int main(int argc, char** argv) {
         }
         solver.flush_best();
         write_deck(std::cout, solver.best.deck);
+        if (bound_stats) solver.print_bound_stats(std::cerr);
         std::cerr << "score = " << solver.best.length << '\n';
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << '\n';
