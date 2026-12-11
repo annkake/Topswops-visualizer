@@ -1,0 +1,11 @@
+{
+  "standard_n": [7, 8, 15, 16, 31, 32, 63, 64, 127, 128, 255, 256, 511, 512, 999, 1000],
+  "presets": {
+    "regression": {"n": [1, 2, 3, 4], "repeats": 1, "time_limit_ms": 10},
+    "smoke": {"n": [7, 8, 63, 64, 999, 1000], "repeats": 1, "time_limit_ms": 1000},
+    "quick": {"n": "standard", "repeats": 3, "time_limit_ms": 3000},
+    "tune": {"n": [15, 16, 63, 64, 255, 256], "repeats": 3, "time_limit_ms": 5000},
+    "validation": {"n": [31, 32, 127, 128, 511, 512], "repeats": 10, "time_limit_ms": 15000},
+    "test": {"n": "standard", "repeats": 30, "time_limit_ms": 30000}
+  }
+}

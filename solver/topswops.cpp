@@ -7,6 +7,7 @@
 #include <set>
 #include <cstring>
 #include <charconv>
+#include <cmath>
 #include <csignal>
 #include <cstdint>
 #include <filesystem>
@@ -18,10 +19,13 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <utility>
 #include <unordered_map>
 #include <unordered_set>
+
+#include "benchmark.hpp"
 
 using Deck = std::vector<int>;
 using Count = std::uint64_t;
@@ -91,6 +95,19 @@ bool fits_gap(Count bound, Count gap) {
 
 bool cannot_improve(Count score, int active, Count incumbent) {
     return score <= incumbent && fits_gap(move_bounds.size(active), incumbent - score);
+}
+
+// Unassigned slots can be 1 or any remaining label. Once [0,m) is
+// closed under every possible flip, fixed largest cards at its end stay put.
+template<class Card>
+bool prune_forward(const std::vector<Card>& cards, const Deck& free, Count steps, Count incumbent) {
+    if (free.empty() || steps > incumbent) return false;
+    const int largest_free = *std::max_element(free.begin(), free.end());
+    if (!cannot_improve(steps, largest_free, incumbent)) return false;
+    int m = largest_free;
+    for (int i = 0; i < m; ++i) m = std::max(m, static_cast<int>(cards[i]));
+    while (m > largest_free && cards[m - 1] == m) --m;
+    return cannot_improve(steps, m, incumbent);
 }
 
 Count number(const std::string& s) {
@@ -183,7 +200,8 @@ Deck last_moves(const Result& run, Count count) {
     return moves;
 }
 
-const std::vector<Deck> seeds = {
+const std::vector<Deck>& seed_decks() {
+    static const std::vector<Deck> seeds = {
     {1},
     {3, 1, 2},
     {3, 1, 4, 5, 2},
@@ -252,10 +270,18 @@ const std::vector<Deck> seeds = {
     {53, 50, 48, 55, 1, 51, 44, 40, 39, 45, 37, 47, 29, 31, 33, 10, 32, 42, 11, 6, 19, 27, 34, 35, 46, 43, 36, 54, 41, 2, 16, 4, 18, 14, 21, 15, 20, 25, 28, 5, 7, 30, 38, 26, 23, 9, 17, 3, 24, 22, 12, 8, 13, 49, 52},
     {8, 15, 11, 26, 21, 17, 23, 18, 6, 3, 27, 9, 24, 12, 31, 36, 43, 7, 5, 16, 30, 13, 37, 41, 45, 50, 40, 49, 47, 28, 20, 29, 32, 39, 42, 4, 22, 2, 14, 25, 44, 35, 38, 34, 33, 10, 19, 1, 46, 48},
     {23, 29, 32, 39, 7, 49, 47, 15, 26, 22, 16, 4, 20, 18, 5, 6, 24, 37, 41, 40, 50, 45, 12, 27, 2, 3, 25, 11, 21, 31, 36, 43, 17, 30, 8, 14, 13, 9, 28, 42, 44, 35, 38, 34, 33, 10, 19, 1, 46, 48},
+    };
+    return seeds;
+}
+
+struct RecordSettings {
+    int beam_percent = -1, forward_percent = -1, fixed_weight = -1;
+    bool forward_bound = false;
 };
 
 class Solver {
 public:
+    RecordSettings tuning;
     int n;
     std::mt19937_64 rng;
     fs::path checkpoint;
@@ -263,17 +289,37 @@ public:
     Count budget = 0;
     bool exact = false;
     bool diverse_beam = false;
+    bool compact_forward = false;
     bool round_checkpoint = false;
     Count beam_extra_depth = std::numeric_limits<Count>::max();
+    Benchmark* benchmark = nullptr;
 
     Solver(int size, Count seed, fs::path save) : n(size), rng(seed), checkpoint(std::move(save)) {}
     int index(int size) { return std::uniform_int_distribution<int>(0, size - 1)(rng); }
     void offer(const Deck& p, Count length) {
         if (!best.deck.empty() && length <= best.length) return;
+        if (benchmark) {
+            // Verify before adoption so an interrupted replay cannot replace the incumbent.
+            validate(p, n);
+            Result verified{p, length};
+            Deck state = p;
+            Count steps = 0;
+            while (state.front() != 1) {
+                if (steps % 64 == 0) check_deadline();
+                flip(state, state.front());
+                ++steps;
+            }
+            if (steps != length) throw std::logic_error("score verification failed");
+            const auto now = benchmark->check_time();
+            best = std::move(verified);
+            benchmark->history.push_back({benchmark->elapsed(now), benchmark->generated_nodes, length});
+            return;
+        }
         best = {p, length};
         if (!round_checkpoint) flush_best();
     }
     void flush_best() {
+        if (benchmark) return;
         if (best.deck.empty() || best.length == saved_length) return;
         validate(best.deck, n);
         if (score(best.deck) != best.length) throw std::logic_error("score verification failed");
@@ -332,7 +378,14 @@ public:
     // when a blank reaches the top; all completions share the preceding moves.
     // 1 may always be deferred: choosing any remaining k > 1 adds at least a move.
     Result forward(const Deck& parent, int keep, Count* fixed_steps = nullptr) {
-        Deck p(n), initial(n, 0), free;
+        if (compact_forward) return forward_with_cards<std::int16_t>(parent, keep, fixed_steps);
+        return forward_with_cards<int>(parent, keep, fixed_steps);
+    }
+
+    template<class Card>
+    Result forward_with_cards(const Deck& parent, int keep, Count* fixed_steps) {
+        std::vector<Card> p(n);
+        Deck initial(n, 0), free;
         std::vector<bool> fixed(n + 1);
         for (int i = 0; i < n; ++i) p[i] = -i - 1;
         Count steps = 0;
@@ -344,7 +397,8 @@ public:
                 fixed[parent[pos]] = true;
                 --keep;
             }
-            flip(p, p.front());
+            if (benchmark) benchmark->forced_flip();
+            std::reverse(p.begin(), p.begin() + p.front());
             ++steps;
         }
         if (fixed_steps) *fixed_steps = steps;
@@ -360,8 +414,9 @@ public:
             return result;
         }
 #endif
+        if (tuning.forward_bound && benchmark) benchmark->generate(); // root may prune immediately
         // Each depth owns its scratch space throughout this search.
-        std::vector<Deck> buffers(free.size());
+        std::vector<std::vector<Card>> buffers(free.size());
         forward_dfs(p, initial, free, steps, result, buffers);
         return result;
     }
@@ -371,7 +426,10 @@ public:
     // k exists exactly when position k can contain k before the backward flip.
     Result backward(const Deck& start, Count cut, bool exhaustive = false) {
         Deck p = start;
-        for (Count i = 0; i < cut; ++i) flip(p, p.front());
+        for (Count i = 0; i < cut; ++i) {
+            if (benchmark) benchmark->forced_flip();
+            flip(p, p.front());
+        }
         std::vector<std::uint8_t> fixed(n + 1);
         fixed[1] = true;
         const auto& trace = suffix_trace(start, p, cut);
@@ -390,6 +448,7 @@ public:
             const Count incumbent = exhaustive ? best.length : result.length;
             if (active == 1 || prune_reverse(p, active, length, incumbent, [&](int k) { return !fixed[k]; }))
                 return Frame{std::move(choices), 0, entered, assigned, active};
+            if (benchmark) ++benchmark->expanded_nodes;
             for (int k = 2; k <= active; ++k)
                 if (legal(k)) choices.push_back(k);
             if (!exhaustive) {
@@ -403,6 +462,7 @@ public:
         };
         stack.push_back(frame(0, false, suffix, n));
         while (!stack.empty() && (exhaustive || budget) && !interrupted) {
+            check_deadline();
             Frame& f = stack.back();
             if (f.next == f.moves.size()) {
                 if (f.entered) {
@@ -412,6 +472,7 @@ public:
                 stack.pop_back();
                 continue;
             }
+            if (benchmark) benchmark->generate();
             int k = f.moves[f.next++];
             bool assign = p[k-1] == 0;
             if (assign) { p[k-1] = k; fixed[k] = true; }
@@ -428,6 +489,7 @@ public:
                 result = {std::move(complete), length};
                 offer(result.deck, length);
             }
+            if (benchmark) benchmark->check_nodes();
             stack.push_back(frame(k, assign, length, f.active));
         }
         return result;
@@ -448,6 +510,7 @@ public:
         Deck reference = parent.deck;
         Deck moves;
         for (Count i = 0; i < cut; ++i) {
+            if (benchmark) benchmark->forced_flip();
             moves.push_back(reference.front());
             flip(reference, reference.front());
         }
@@ -456,17 +519,25 @@ public:
         std::vector<Node> layer{{reference, 0, n}};
         for (Count depth = 1; !interrupted && (!layer.empty() || depth <= cut) &&
              (depth <= cut || depth - cut <= beam_extra_depth); ++depth) {
+            check_deadline();
             if (depth > 1 && depth <= cut) layer.push_back({reference, 0, n});
-            if (depth <= cut) flip(reference, moves[cut - depth]);
+            if (depth <= cut) {
+                if (benchmark) benchmark->forced_flip();
+                flip(reference, moves[cut - depth]);
+            }
             std::unordered_set<Deck, Hash> seen;
             std::vector<Node> next;
             for (const Node& parent_node : layer) {
                 if (interrupted) return;
+                check_deadline();
+                if (benchmark) ++benchmark->expanded_nodes;
                 for (int k = 2; k <= parent_node.largest; ++k) {
                     if (parent_node.cards[k - 1] != k) continue;
+                    if (benchmark) benchmark->generate();
                     Deck q = parent_node.cards;
                     flip(q, k);
                     offer(q, suffix + depth);
+                    if (benchmark) benchmark->check_nodes();
 
                     // No later reverse move can touch positions beyond the
                     // largest current fixed point. Values above it are also
@@ -482,8 +553,11 @@ public:
                         if (i > 0 && q[i] == i + 1) ++fixed;
                         if (q[i] == largest - i) ++opposite;
                     }
-                    if (!seen.insert(std::move(key)).second) continue;
-                    auto rank = std::int64_t(weight) * largest + 105LL * fixed
+                    if (!seen.insert(std::move(key)).second) {
+                        if (benchmark) ++benchmark->duplicate_nodes;
+                        continue;
+                    }
+                    auto rank = std::int64_t(weight) * largest + (tuning.fixed_weight < 0 ? 105 : tuning.fixed_weight) * fixed
                               + 20LL * opposite + index(noise);
                     next.push_back({std::move(q), rank, largest});
                 }
@@ -508,6 +582,7 @@ public:
         const auto bit = [](int k) { return Mask{1} << (k - 1); };
         Deck pivot = parent.deck, moves;
         for (Count i = 0; i < cut; ++i) {
+            if (benchmark) benchmark->forced_flip();
             moves.push_back(pivot[0]);
             flip(pivot, pivot[0]);
         }
@@ -546,8 +621,10 @@ public:
         std::vector<Node> layer{reference};
         for (Count depth = 1; !interrupted && (!layer.empty() || depth <= cut) &&
              (depth <= cut || depth - cut <= beam_extra_depth); ++depth) {
+            check_deadline();
             if (depth > 1 && depth <= cut) layer.push_back(reference);
             if (depth <= cut) {
+                if (benchmark) benchmark->forced_flip();
                 undo(reference, moves[cut - depth]);
                 update_reference_choices(reference);
             }
@@ -555,6 +632,8 @@ public:
             std::unordered_set<std::string> seen;
             const auto steps = parent.length - cut + depth;
             for (const auto& node : layer) {
+                check_deadline();
+                if (benchmark) ++benchmark->expanded_nodes;
                 for (Mask choices = node.choices; choices; choices &= choices - 1) {
 #if defined(__GNUC__) || defined(__clang__)
                     const int k = __builtin_ctzll(choices) + 1;
@@ -562,6 +641,7 @@ public:
                     int k = 2;
                     while (!(choices & bit(k))) ++k;
 #endif
+                    if (benchmark) benchmark->generate();
                     Node child = node;
                     undo(child, k);
                     if (steps > best.length) {
@@ -573,6 +653,7 @@ public:
                         }
                         offer(full, steps);
                     }
+                    if (benchmark) benchmark->check_nodes();
                     // Positions above the largest allowed move stay untouched;
                     // the set of unassigned labels can only shrink.
                     int m = node.largest;
@@ -597,10 +678,13 @@ public:
                         options += can_assign;
                         if (is_fixed || can_assign) next_choices |= bit(i + 1);
                     }
-                    if (!seen.insert(std::move(key)).second) continue;
+                    if (!seen.insert(std::move(key)).second) {
+                        if (benchmark) ++benchmark->duplicate_nodes;
+                        continue;
+                    }
                     child.choices = next_choices;
                     child.largest = m;
-                    child.rank = weight * m + 102 * fixed + 21 * diagonal + 52 * options + index(noise);
+                    child.rank = weight * m + (tuning.fixed_weight < 0 ? 102 : tuning.fixed_weight) * fixed + 21 * diagonal + 52 * options + index(noise);
                     next.push_back(child);
                 }
                 if (interrupted) return;
@@ -665,19 +749,64 @@ public:
         }
     }
 
+    // Choose a real high fixed point on the parent's trajectory. Reversing
+    // there produces a new predecessor with exactly the same remaining run.
+    void fixed_point_beam(const Result& parent, Count horizon, std::size_t width) {
+        Deck state = parent.deck;
+        Result anchor;
+        Count seen = 0;
+        int previous = 1;
+        const int low = std::max(2, n - n / 3);
+        for (Count cut = 0; cut <= horizon && !interrupted; ++cut) {
+            check_deadline();
+            for (int k = low; k <= n; ++k) {
+                if (state[k - 1] != k || k == previous) continue;
+                // Reservoir sampling over (cut,k), excluding the old prefix.
+                if (std::uniform_int_distribution<Count>(1, ++seen)(rng) == 1) {
+                    anchor = {state, parent.length - cut + 1};
+                    flip(anchor.deck, k);
+                }
+            }
+            if (cut == horizon) break;
+            previous = state.front();
+            if (benchmark) benchmark->forced_flip();
+            flip(state, previous);
+        }
+        if (interrupted) return;
+        if (benchmark) benchmark->generate();
+        if (anchor.deck.empty()) anchor = parent;
+        else offer(anchor.deck, anchor.length);
+        if (n <= 63) wildcard_beam(anchor, 0, width);
+        else reverse_beam(anchor, 0, width);
+    }
+
     void print_bound_stats(std::ostream& stream) const {
         stream << "reverse bounds: size=" << size_prunes << " labels=" << label_prunes
                << " exact=" << depth_prunes << " memo hits=" << memo_hits
                << " memo states=" << depth_cache.size() << '\n';
     }
 
+    void write_metrics(std::ostream& out, Count seed, Count beam_width, Count pivot_limit, Count round_nodes,
+                       const std::string& algorithm) const {
+        benchmark->write(out, n, seed, best.length, size_prunes, label_prunes, depth_prunes, memo_hits, depth_cache.size());
+        write_benchmark_config(out, algorithm, beam_width, pivot_limit, beam_extra_depth, round_nodes,
+                               diverse_beam, compact_forward, benchmark->record_start, tuning.beam_percent,
+                               tuning.forward_percent, tuning.fixed_weight, tuning.forward_bound);
+    }
+
 private:
+    void check_deadline() const {
+        if (!benchmark) return;
+        if (interrupted) throw Benchmark::Stop{"interrupted", Benchmark::Clock::now()};
+        if (benchmark->time_limit_ms) benchmark->check_time();
+    }
     static constexpr int exact_depth_limit = 9;
     using ReversePrefix = std::array<std::uint8_t, exact_depth_limit>;
     std::unordered_map<std::uint64_t, std::uint8_t> depth_cache;
     Count size_prunes = 0, label_prunes = 0, depth_prunes = 0, memo_hits = 0;
 
     int reverse_depth(const ReversePrefix& p, int active, unsigned free) {
+        check_deadline();
         auto legal = [&](int k) { return p[k - 1] == k || (p[k - 1] == 0 && (free & (1u << k))); };
         while (active > 1 && !legal(active)) --active;
         if (active == 1) return 0;
@@ -692,6 +821,7 @@ private:
             ++memo_hits;
             return entry->second;
         }
+        if (benchmark) ++benchmark->depth_cache_misses;
         int longest = 0;
         for (int k = 2; k <= active; ++k) {
             if (!legal(k)) continue;
@@ -770,6 +900,7 @@ private:
             std::vector<Count> last_use(n + 1);
             Count step = cut;
             while (state.front() != 1) {
+                if (benchmark) benchmark->forced_flip();
                 const int k = state.front();
                 last_use[k] = ++step;
                 flip(state, k);
@@ -781,6 +912,7 @@ private:
             if (cut < trace.first) {
                 Deck state = pivot;
                 for (Count step = cut; step < trace.first;) {
+                    if (benchmark) benchmark->forced_flip();
                     const int k = state.front();
                     trace.last_use[k] = std::max(trace.last_use[k], ++step);
                     flip(state, k);
@@ -794,10 +926,21 @@ private:
     template<class Node>
     void retain_beam(std::vector<Node>& candidates, std::size_t width) const {
         if (candidates.size() <= width) return;
-        auto better = [](const Node& a, const Node& b) { return a.rank > b.rank; };
+        if (benchmark) benchmark->beam_prunes += candidates.size() - width;
+        auto select = [&](auto first, auto middle, auto last) {
+            if (benchmark && benchmark->time_limit_ms) {
+                unsigned comparisons = 0;
+                std::nth_element(first, middle, last, [&](const Node& a, const Node& b) {
+                    if ((comparisons++ % 1024) == 0) benchmark->check_time();
+                    return a.rank > b.rank;
+                });
+            } else {
+                std::nth_element(first, middle, last, [](const Node& a, const Node& b) { return a.rank > b.rank; });
+            }
+        };
         const auto reserve = diverse_beam ? width / 4 : 0;
         const auto elite = width - reserve;
-        std::nth_element(candidates.begin(), candidates.begin() + elite, candidates.end(), better);
+        select(candidates.begin(), candidates.begin() + elite, candidates.end());
         if (!reserve) {
             candidates.resize(width);
             return;
@@ -806,6 +949,7 @@ private:
         // among bands of the largest legal inverse flip.
         std::array<std::vector<Node>, 8> bands;
         for (auto it = candidates.begin() + elite; it != candidates.end(); ++it) {
+            check_deadline();
             auto band = static_cast<Count>(it->largest - 1) * bands.size() / n;
             bands[band].push_back(std::move(*it));
         }
@@ -817,13 +961,15 @@ private:
             const auto quota = (width - candidates.size()) / occupied--;
             const auto keep = std::min(quota, band.size());
             if (keep < band.size())
-                std::nth_element(band.begin(), band.begin() + keep, band.end(), better);
-            for (std::size_t i = 0; i < band.size(); ++i)
+                select(band.begin(), band.begin() + keep, band.end());
+            for (std::size_t i = 0; i < band.size(); ++i) {
+                check_deadline();
                 (i < keep ? candidates : remaining).push_back(std::move(band[i]));
+            }
         }
         const auto missing = width - candidates.size();
         if (missing) {
-            std::nth_element(remaining.begin(), remaining.begin() + missing, remaining.end(), better);
+            select(remaining.begin(), remaining.begin() + missing, remaining.end());
             for (std::size_t i = 0; i < missing; ++i) candidates.push_back(std::move(remaining[i]));
         }
     }
@@ -889,9 +1035,16 @@ private:
         initial[pos] = 0;
     }
 #endif
-    void forward_dfs(const Deck& p, Deck& initial, Deck& free, Count steps, Result& result, std::vector<Deck>& buffers) {
+    template<class Card>
+    void forward_dfs(const std::vector<Card>& p, Deck& initial, Deck& free, Count steps, Result& result,
+                     std::vector<std::vector<Card>>& buffers) {
         if (interrupted || (!exact && budget == 0)) return;
+        check_deadline();
         if (!exact) --budget;
+        if (tuning.forward_bound && prune_forward(p, free, steps, best.length)) {
+            if (benchmark) ++benchmark->forward_prunes;
+            return;
+        }
         const int pos = -1 - p.front();
         if (free.empty()) {
             initial[pos] = 1;
@@ -903,6 +1056,7 @@ private:
             return;
         }
         // Copy only at a decision. Known prefixes need no further branching.
+        if (benchmark) ++benchmark->expanded_nodes;
         if (!exact) std::shuffle(free.begin(), free.end(), rng);
         // Child calls may shuffle their own choices. Save this layer's order
         // in reusable storage immediately after the deck.
@@ -910,6 +1064,7 @@ private:
         scratch.resize(n + free.size());
         std::copy(free.begin(), free.end(), scratch.begin()+n);
         for (size_t i = 0; i < free.size(); ++i) {
+            if (benchmark) benchmark->generate();
             std::copy(scratch.begin()+n, scratch.end(), free.begin());
             int k = free[i];
             free[i] = free.back();
@@ -918,7 +1073,11 @@ private:
             std::copy_n(p.begin(), n, scratch.begin());
             scratch.front() = k;
             Count length = steps;
-            do { flip(scratch, scratch.front()); ++length; } while (scratch.front() > 0);
+            do {
+                if (benchmark) benchmark->forced_flip();
+                std::reverse(scratch.begin(), scratch.begin() + scratch.front());
+                ++length;
+            } while (scratch.front() > 0);
             forward_dfs(scratch, initial, free, length, result, buffers);
             free.push_back(k);
             initial[pos] = 0;
@@ -927,6 +1086,177 @@ private:
     }
 };
 
+#include "comparison.hpp"
+
+#include "terminal_chain.hpp"
+
+enum class Algorithm {
+    hybrid, fixed_point_beam, reverse_beam, wildcard_beam, forward_dfs, backward_dfs, forward_led, forward_focused, chain_dfs, terminal_dfs,
+    random, hill_climb, annealing, simple_beam
+};
+
+Algorithm parse_algorithm(const std::string& name) {
+    if (name == "fixed-point-beam") return Algorithm::fixed_point_beam;
+    if (name == "hybrid") return Algorithm::hybrid;
+    if (name == "reverse-beam") return Algorithm::reverse_beam;
+    if (name == "wildcard-beam") return Algorithm::wildcard_beam;
+    if (name == "forward-dfs") return Algorithm::forward_dfs;
+    if (name == "backward-dfs") return Algorithm::backward_dfs;
+    if (name == "forward-led") return Algorithm::forward_led;
+    if (name == "terminal-dfs") return Algorithm::terminal_dfs;
+    if (name == "chain-dfs") return Algorithm::chain_dfs;
+    if (name == "forward-focused") return Algorithm::forward_focused;
+    if (name == "random") return Algorithm::random;
+    if (name == "hill-climb") return Algorithm::hill_climb;
+    if (name == "annealing") return Algorithm::annealing;
+    if (name == "simple-beam") return Algorithm::simple_beam;
+    throw std::runtime_error("unknown algorithm: " + name);
+}
+
+bool beam_only(Algorithm algorithm) {
+    return algorithm == Algorithm::fixed_point_beam || algorithm == Algorithm::reverse_beam || algorithm == Algorithm::wildcard_beam;
+}
+
+void run_heuristic(Solver& solver, const std::vector<Result>& starts, Count rounds, bool forever,
+                   Count nodes, Count beam_width, Count pivot_limit, Algorithm algorithm = Algorithm::hybrid) {
+    const int n = solver.n;
+    Result walk = solver.best;
+    for (Count r = 0; !interrupted && (solver.benchmark || forever || r < rounds); ++r) {
+        if (solver.benchmark) {
+            solver.benchmark->check_nodes();
+            solver.benchmark->check_time();
+        }
+        if (beam_only(algorithm) || (algorithm == Algorithm::hybrid && beam_width &&
+            (solver.tuning.beam_percent < 0 ? r % 2 == 0 : solver.index(100) < solver.tuning.beam_percent))) {
+            // Copy the parent because improvements replace solver.best.
+            Result parent = solver.best;
+            if (r % 12 == 10) parent = starts[solver.index(static_cast<int>(starts.size()))];
+            Count horizon = std::min(parent.length, pivot_limit);
+            switch (solver.index(4)) {
+                case 0: horizon = std::min<Count>(horizon, 120); break;
+                case 1: horizon = std::min<Count>(horizon, 400); break;
+                case 2: horizon = std::min<Count>(horizon, 1500); break;
+            }
+            if (algorithm == Algorithm::fixed_point_beam) {
+                solver.fixed_point_beam(parent, horizon, static_cast<std::size_t>(beam_width));
+                solver.flush_best();
+                continue;
+            }
+            auto pivot = std::uniform_int_distribution<Count>(0, horizon)(solver.rng);
+            if (algorithm == Algorithm::wildcard_beam || (algorithm == Algorithm::hybrid && n <= 63 && r % 4 == 0))
+                solver.wildcard_beam(parent, pivot, static_cast<std::size_t>(beam_width));
+            else
+                solver.reverse_beam(parent, pivot, static_cast<std::size_t>(beam_width));
+            solver.flush_best();
+            continue;
+        }
+        if (algorithm == Algorithm::terminal_dfs && r <= 1) {
+            terminal_chain(solver, r == 0 ? 1 : 6);
+            walk = solver.best;
+            continue;
+        }
+        if ((algorithm == Algorithm::chain_dfs || algorithm == Algorithm::terminal_dfs) && r % 16 == 0) {
+            grow_chain(solver);
+            walk = solver.best;
+            continue;
+        }
+        solver.budget = nodes;
+        int source = solver.index(6);
+        Result parent = source < 3 ? solver.best : walk;
+        if (algorithm == Algorithm::forward_focused) {
+            if (r % 32 == 0) parent = starts[(r / 32) % starts.size()];
+        } else if (r % 8 == 0) parent = starts[(r / 8) % starts.size()];
+        else if (source == 5) parent = starts[solver.index(static_cast<int>(starts.size()))];
+        Result candidate;
+        const bool forward_led = (algorithm == Algorithm::forward_led || algorithm == Algorithm::forward_focused ||
+                                  algorithm == Algorithm::chain_dfs || algorithm == Algorithm::terminal_dfs) &&
+            r % 8 != 7;
+        if (algorithm == Algorithm::forward_dfs || forward_led ||
+            (algorithm == Algorithm::hybrid && (solver.tuning.forward_percent < 0 ? solver.index(2) == 0
+                : solver.index(100) < solver.tuning.forward_percent))) {
+            int free = std::min(n, 3 + solver.index(17));
+            if (solver.index(8) == 0) free = 1 + solver.index(n);
+            candidate = solver.forward(parent.deck, n - free);
+        } else {
+            Count limit = std::min(parent.length, pivot_limit);
+            int mode = solver.index(4);
+            if (mode == 0) limit = std::min<Count>(limit, 20);
+            if (mode == 1) limit = std::min<Count>(limit, 160);
+            Count cut = std::uniform_int_distribution<Count>(0, limit)(solver.rng);
+            candidate = solver.backward(parent.deck, cut);
+        }
+        if (!candidate.deck.empty() && (candidate.length >= walk.length || solver.index(10) == 0))
+            walk = std::move(candidate);
+        if (r % 24 == 23) walk = solver.best;
+        solver.flush_best();
+    }
+}
+
+void run_benchmark(int n, Count seed, Count nodes, Count beam_width, Count pivot_limit,
+                   Count beam_extra_depth, bool diverse_beam, bool compact_forward, std::optional<Count> time_limit,
+                   std::optional<Count> node_limit, const fs::path& metrics, const std::string& algorithm_name,
+                   const fs::path& record_start, RecordSettings tuning) {
+    check_benchmark_output(metrics);
+
+    const auto algorithm = parse_algorithm(algorithm_name);
+    if (compact_forward && algorithm != Algorithm::hybrid && algorithm != Algorithm::forward_dfs &&
+        algorithm != Algorithm::forward_led && algorithm != Algorithm::forward_focused)
+        throw std::runtime_error("--compact-forward requires an algorithm with forward DFS");
+    const bool is_beam = beam_only(algorithm) || algorithm == Algorithm::simple_beam;
+    if (is_beam && !beam_width) throw std::runtime_error("beam mode requires --beam-width > 0");
+    Deck initial(n);
+    std::iota(initial.begin(), initial.end(), 1);
+    if (!record_start.empty()) initial = read_deck(record_start, n);
+    const Count initial_score = record_start.empty() ? 0 : score(initial);
+    Benchmark benchmark{time_limit, node_limit};
+    benchmark.record_start = !record_start.empty();
+    benchmark.history.front().score = initial_score;
+    Solver solver(n, seed, {});
+    solver.benchmark = &benchmark;
+    solver.beam_extra_depth = beam_extra_depth;
+    solver.diverse_beam = diverse_beam;
+    solver.compact_forward = compact_forward;
+    solver.tuning = tuning;
+    solver.best = {initial, initial_score};
+    const std::vector<Result> starts{{std::move(initial), initial_score}};
+    try {
+        benchmark.check_nodes();
+        benchmark.check_time();
+        // With an empty trajectory and no extra beam depth there is no legal layer to visit.
+        if (n > 1 && !(is_beam && !beam_extra_depth)) {
+            switch (algorithm) {
+                case Algorithm::random:
+                    comparison::local_search(solver, starts.front().deck, comparison::Method::random);
+                    break;
+                case Algorithm::hill_climb:
+                    comparison::local_search(solver, starts.front().deck, comparison::Method::hill_climb);
+                    break;
+                case Algorithm::annealing:
+                    comparison::local_search(solver, starts.front().deck, comparison::Method::annealing);
+                    break;
+                case Algorithm::simple_beam:
+                    comparison::simple_beam(solver, starts.front().deck, static_cast<std::size_t>(beam_width));
+                    break;
+                default:
+                    run_heuristic(solver, starts, 0, false, nodes, beam_width, pivot_limit, algorithm);
+                    break;
+            }
+        }
+        if (interrupted) benchmark.stop_reason = "interrupted";
+        benchmark.finished = Benchmark::Clock::now();
+    } catch (const Benchmark::Stop& stop) {
+        benchmark.finish(stop);
+    }
+    benchmark.ready_to_write = Benchmark::Clock::now();
+
+    publish_benchmark(metrics, [&](std::ostream& out) { write_deck(out, solver.best.deck); },
+        [&](std::ostream& out) {
+            solver.write_metrics(out, seed, beam_width, pivot_limit, nodes, algorithm_name);
+        });
+    write_deck(std::cout, solver.best.deck);
+    std::cerr << "score = " << solver.best.length << ", stop = " << benchmark.stop_reason << '\n';
+}
+
 int main(int argc, char** argv) {
     try {
         Count size = 0, rounds = 160, nodes = 12000, seed = 1, beam_width = 0;
@@ -934,15 +1264,19 @@ int main(int argc, char** argv) {
         bool swaps = false, keep_suffix = false, diverse_beam = false, round_checkpoint = false, bound_stats = false;
         Count tail_cards = 0, suffix_moves = 0;
         Count pivot_limit = std::numeric_limits<Count>::max(), beam_extra_depth = pivot_limit;
-        fs::path checkpoint, initial, records_path;
-        bool records_explicit = false;
+        fs::path checkpoint, initial, records_path, metrics, record_start;
+    RecordSettings tuning;
+        bool records_explicit = false, benchmark = false, initial_only = false, rounds_explicit = false;
+        bool compact_forward = false;
+        std::optional<Count> time_limit, node_limit;
+        std::optional<std::string> algorithm;
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
             auto value = [&]() -> std::string {
                 if (++i >= argc) throw std::runtime_error("missing value for " + arg);
                 return argv[i];
             };
-            if (arg == "--rounds") rounds = number(value());
+            if (arg == "--rounds") { rounds = number(value()); rounds_explicit = true; }
             else if (arg == "--nodes") nodes = number(value());
             else if (arg == "--seed") seed = number(value());
             else if (arg == "--beam-width") beam_width = number(value());
@@ -959,10 +1293,31 @@ int main(int argc, char** argv) {
             else if (arg == "--exact") exact = true;
             else if (arg == "--exact-tail") { exact_tail = true; tail_cards = number(value()); }
             else if (arg == "--keep-suffix") { keep_suffix = true; suffix_moves = number(value()); }
+            else if (arg == "--record-start") record_start = value();
+            else if (arg == "--forward-bound") tuning.forward_bound = true;
+            else if (arg == "--beam-percent" || arg == "--forward-percent" || arg == "--fixed-weight") {
+                const Count x = number(value());
+                if (x > (arg == "--fixed-weight" ? 500u : 100u)) throw std::runtime_error("invalid " + arg);
+                if (arg == "--beam-percent") tuning.beam_percent = x;
+                else if (arg == "--forward-percent") tuning.forward_percent = x;
+                else tuning.fixed_weight = x;
+            }
+            else if (arg == "--benchmark") benchmark = true;
+            else if (arg == "--initial-only") initial_only = true;
+            else if (arg == "--time-limit-ms") time_limit = number(value());
+            else if (arg == "--max-generated-nodes") node_limit = number(value());
+            else if (arg == "--metrics-json") metrics = value();
+            else if (arg == "--algorithm") algorithm = value();
+            else if (arg == "--compact-forward") compact_forward = true;
             else if (arg == "--help") {
                 std::cout << "topswops [N] [--rounds R | --forever | --exact | --exact-tail H | --keep-suffix MOVES] [--nodes B] "
                              "[--seed S] [--interval-swaps] [--beam-width W] [--pivot-limit K] [--beam-extra-depth D] [--diverse-beam] "
-                             "[--checkpoint FILE] [--round-checkpoint] [--bound-stats] [--initial FILE] [--records FILE]\n"
+                             "[--algorithm fixed-point-beam] [--checkpoint FILE] [--round-checkpoint] [--bound-stats] [--initial FILE] [--records FILE]\n"
+                             "topswops N --benchmark (--initial-only | --record-start FILE) --metrics-json FILE\n"
+                             "    [--time-limit-ms MS] [--max-generated-nodes B] (at least one budget)\n"
+                             "    [--seed S] [--nodes B] [--beam-width W] [--pivot-limit K] [--beam-extra-depth D] [--diverse-beam]\n"
+                             "    [--algorithm hybrid|fixed-point-beam|reverse-beam|wildcard-beam|forward-dfs|backward-dfs]\n"
+                             "                forward-led|forward-focused|chain-dfs|terminal-dfs|random|hill-climb|annealing|simple-beam [--compact-forward]\n                [--beam-percent P --forward-percent P --fixed-weight W --forward-bound]\n"
                              "N may also be supplied on stdin. stdout: best permutation. stderr: scores.\n";
                 return 0;
             } else if (!supplied) { size = number(arg); supplied = true; }
@@ -981,7 +1336,26 @@ int main(int argc, char** argv) {
         const int n = static_cast<int>(size);
         std::signal(SIGINT, interrupt);
         std::signal(SIGTERM, interrupt);
+        if (benchmark) {
+            if (initial_only != record_start.empty() || metrics.filename().empty() || (!time_limit && !node_limit) ||
+                (time_limit && !*time_limit))
+                throw std::runtime_error("benchmark requires exactly one of --initial-only or --record-start FILE, --metrics-json and a valid budget");
+            if (n > 1000 || exact || exact_tail || keep_suffix || swaps || forever ||
+                rounds_explicit || round_checkpoint || !initial.empty() || !checkpoint.empty() || records_explicit)
+                throw std::runtime_error("incompatible benchmark options (requires N <= 1000)");
+            if (algorithm == "wildcard-beam" && n > 63) {
+                std::cerr << "unsupported: wildcard-beam requires N <= 63\n";
+                return 2;
+            }
+            run_benchmark(n, seed, nodes, beam_width, pivot_limit, beam_extra_depth, diverse_beam, compact_forward,
+                          time_limit, node_limit, metrics, algorithm.value_or("hybrid"), record_start, tuning);
+            return 0;
+        }
+        if (!record_start.empty() || initial_only || time_limit || node_limit || !metrics.empty() || (algorithm && *algorithm != "fixed-point-beam") || compact_forward)
+            throw std::runtime_error("benchmark options require --benchmark");
+        if (algorithm && !beam_width) throw std::runtime_error("fixed-point-beam requires --beam-width > 0");
         Solver solver(n, seed, checkpoint);
+        solver.tuning = tuning;
         solver.diverse_beam = diverse_beam;
         solver.round_checkpoint = round_checkpoint;
         solver.beam_extra_depth = beam_extra_depth;
@@ -1037,7 +1411,7 @@ int main(int argc, char** argv) {
         }
         const Deck* strongest_lift = nullptr;
         Count lift_score = 0;
-        for (const Deck& base : seeds) {
+        for (const Deck& base : seed_decks()) {
             int m = static_cast<int>(base.size());
             if (m > n) {
                 if (!exact && !exact_tail && !keep_suffix && (forever || rounds > 0)) {
@@ -1098,49 +1472,8 @@ int main(int argc, char** argv) {
                 solver.interval_swaps(start, beam_width ? static_cast<std::size_t>(beam_width) : 150);
                 solver.flush_best();
             }
-            Result walk = solver.best;
-            for (Count r = 0; !interrupted && (forever || r < rounds); ++r) {
-                if (beam_width && r % 2 == 0) {
-                    // Copy the parent because improvements replace solver.best.
-                    Result parent = solver.best;
-                    if (r % 12 == 10) parent = starts[solver.index(static_cast<int>(starts.size()))];
-                    Count horizon = std::min(parent.length, pivot_limit);
-                    switch (solver.index(4)) {
-                        case 0: horizon = std::min<Count>(horizon, 120); break;
-                        case 1: horizon = std::min<Count>(horizon, 400); break;
-                        case 2: horizon = std::min<Count>(horizon, 1500); break;
-                    }
-                    auto pivot = std::uniform_int_distribution<Count>(0, horizon)(solver.rng);
-                    if (n <= 63 && r % 4 == 0)
-                        solver.wildcard_beam(parent, pivot, static_cast<std::size_t>(beam_width));
-                    else
-                        solver.reverse_beam(parent, pivot, static_cast<std::size_t>(beam_width));
-                    solver.flush_best();
-                    continue;
-                }
-                solver.budget = nodes;
-                int source = solver.index(6);
-                Result parent = source < 3 ? solver.best : walk;
-                if (r % 8 == 0) parent = starts[(r / 8) % starts.size()];
-                else if (source == 5) parent = starts[solver.index(static_cast<int>(starts.size()))];
-                Result candidate;
-                if (solver.index(2) == 0) {
-                    int free = std::min(n, 3 + solver.index(17));
-                    if (solver.index(8) == 0) free = 1 + solver.index(n);
-                    candidate = solver.forward(parent.deck, n - free);
-                } else {
-                    Count limit = std::min(parent.length, pivot_limit);
-                    int mode = solver.index(4);
-                    if (mode == 0) limit = std::min<Count>(limit, 20);
-                    if (mode == 1) limit = std::min<Count>(limit, 160);
-                    Count cut = std::uniform_int_distribution<Count>(0, limit)(solver.rng);
-                    candidate = solver.backward(parent.deck, cut);
-                }
-                if (!candidate.deck.empty() && (candidate.length >= walk.length || solver.index(10) == 0))
-                    walk = std::move(candidate);
-                if (r % 24 == 23) walk = solver.best;
-                solver.flush_best();
-            }
+            run_heuristic(solver, starts, rounds, forever, nodes, beam_width, pivot_limit,
+                          algorithm ? parse_algorithm(*algorithm) : Algorithm::hybrid);
         }
         solver.flush_best();
         write_deck(std::cout, solver.best.deck);
@@ -1150,4 +1483,5 @@ int main(int argc, char** argv) {
         std::cerr << "error: " << e.what() << '\n';
         return 1;
     }
+    return 0;
 }

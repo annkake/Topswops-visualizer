@@ -1,0 +1,37 @@
+{
+  "variants": [
+    {
+      "name": "baseline",
+      "binary": "../../work/bin/topswops-benchmark",
+      "args": [
+        "--algorithm",
+        "forward-led"
+      ]
+    },
+    {
+      "name": "led-3000",
+      "binary": "../../work/bin/topswops-benchmark",
+      "args": [
+        "--algorithm",
+        "forward-led",
+        "--nodes",
+        "3000"
+      ]
+    },
+    {
+      "name": "chain-dfs",
+      "binary": "../../work/bin/topswops-benchmark",
+      "args": [
+        "--algorithm",
+        "chain-dfs",
+        "--nodes",
+        "3000"
+      ]
+    },
+    {
+      "name": "terminal-dfs",
+      "binary": "../../work/bin/topswops-benchmark",
+      "config": "terminal_dfs.json"
+    }
+  ]
+}

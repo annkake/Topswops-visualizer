@@ -1,0 +1,14 @@
+{
+  "variants": [
+    {"name": "baseline", "binary": "../../work/bin/topswops-benchmark", "config": "baseline.json"},
+    {"name": "random", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "random"]},
+    {"name": "hill-climb", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "hill-climb"]},
+    {"name": "annealing", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "annealing"]},
+    {"name": "simple-beam", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "simple-beam", "--beam-width", "32"]},
+    {"name": "legacy-f682990", "binary": "../../work/bin/legacy-f682990", "config": "baseline.json"},
+    {"name": "legacy-499c7f1", "binary": "../../work/bin/legacy-499c7f1", "config": "baseline.json"},
+    {"name": "forward", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-dfs"]},
+    {"name": "hybrid-dfs", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "hybrid"]},
+    {"name": "forward-led", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-led"]}
+  ]
+}

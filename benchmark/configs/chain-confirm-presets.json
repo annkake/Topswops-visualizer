@@ -1,0 +1,5 @@
+{
+  "presets": {
+    "chain-confirm": {"n": [7, 8, 63, 64, 255, 256, 999, 1000], "repeats": 2, "time_limit_ms": 1000}
+  }
+}

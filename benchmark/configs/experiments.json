@@ -1,0 +1,6 @@
+{
+  "variants": [
+    {"name": "baseline", "binary": "../../work/bin/topswops-benchmark", "config": "baseline.json"},
+    {"name": "beam128", "binary": "../../work/bin/topswops-benchmark", "config": "baseline.json", "args": ["--beam-width", "128"]}
+  ]
+}

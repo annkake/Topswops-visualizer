@@ -1,0 +1,8 @@
+{
+  "variants": [
+    {"name": "baseline", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-led"]},
+    {"name": "led-3000", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-led", "--nodes", "3000"]},
+    {"name": "focused", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-focused"]},
+    {"name": "focused-3000", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-focused", "--nodes", "3000"]}
+  ]
+}

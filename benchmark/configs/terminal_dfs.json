@@ -1,0 +1,4 @@
+{
+  "algorithm": "terminal-dfs",
+  "dfs_round_nodes": 3000
+}

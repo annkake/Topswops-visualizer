@@ -1,0 +1,10 @@
+{
+  "variants": [
+    {"name": "baseline", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-led"]},
+    {"name": "forward", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-dfs"]},
+    {"name": "forward-compact", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-dfs", "--compact-forward"]},
+    {"name": "led-compact", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-led", "--compact-forward"]},
+    {"name": "led-3000", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-led", "--nodes", "3000"]},
+    {"name": "led-36000", "binary": "../../work/bin/topswops-benchmark", "args": ["--algorithm", "forward-led", "--nodes", "36000"]}
+  ]
+}
