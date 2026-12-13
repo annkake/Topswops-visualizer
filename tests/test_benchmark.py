@@ -168,6 +168,76 @@ class BenchmarkSolverTests(unittest.TestCase):
             self.assertEqual(child[:k][::-1] + child[k:], parent)
             self.assertEqual(verify(child, 6), verify(parent, 6) + 1)
 
+    def test_small_only_fixed_point_is_an_optional_anchor(self):
+        parent = [1, 2, 4, 5, 6, 3]  # Only position 2 admits a concrete inverse move.
+        for flags, expected in (([], parent), (["--all-fixed-points"], [2, 1, 4, 5, 6, 3])):
+            with self.subTest(flags=flags), TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "parent.txt").write_text(" ".join(map(str, parent)))
+                subprocess.run([SOLVER, "6", "--benchmark", "--record-start", "parent.txt",
+                                "--algorithm", "fixed-point-beam", "--beam-width", "8", "--pivot-limit", "0",
+                                "--max-generated-nodes", "1", "--metrics-json", "metrics.json", *flags],
+                               cwd=root, capture_output=True, check=True, timeout=5)
+                self.assertEqual(list(map(int, (root / "best.txt").read_text().split())), expected)
+                self.assertEqual(metrics_at(root)["best_score"], verify(expected, 6))
+
+    def test_history_beam_both_deck_representations(self):
+        for n in (39, 64):
+            outputs = []
+            for _ in range(2):
+                with TemporaryDirectory() as directory:
+                    run = run_solver(directory, n, "--algorithm", "fixed-point-beam", "--history-beam",
+                                     "--all-fixed-points", "--max-generated-nodes", "2000", beam_width=8)
+                    deck, m = self.assert_valid(directory, run, n, node_limit=2000)
+                    self.assertTrue(m["config"]["history_beam"] and m["config"]["all_fixed_points"])
+                    self.assertGreater(m["stats"]["beam_prunes"], 0)
+                    outputs.append((deck, m["stats"]))
+            self.assertEqual(*outputs)
+
+    def test_cut_parents_keep_local_suffix_and_global_record(self):
+        from benchmark.fixed_history import flip_sequence
+        start = list(map(int, (ROOT / "research/data/n39-1347.txt").read_text().split()))
+        for n in (39, 64):
+            deck = start + list(range(40, n + 1))
+            original = flip_sequence(deck)
+            positions = []
+            for mode in ("restart", "carry"):
+                with self.subTest(n=n, mode=mode), TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    (root / "start").write_text(" ".join(map(str, deck)))
+                    subprocess.run([SOLVER, str(n), "--benchmark", "--record-start", "start",
+                                    "--algorithm", "fixed-point-beam", "--all-fixed-points", "--history-beam",
+                                    "--cut-policy", mode, "--pivot-limit", "160", "--beam-width", "8",
+                                    "--seed", "41", "--max-generated-nodes", "100000", "--metrics-json", "metrics.json"],
+                                   cwd=root, capture_output=True, check=True, timeout=10)
+                    metrics = metrics_at(root)
+                    cuts = metrics["cuts"]
+                    positions.append([c["cut"] for c in cuts])
+                    self.assertEqual([int((t - 1) // 20) for t in positions[-1]], list(range(8)))
+                    self.assertEqual(metrics["config"]["cut_policy"], mode)
+                    self.assertEqual(metrics["stats"]["generated_nodes"], 100000)
+                    self.assertEqual(len(original), metrics["initial_score"])
+                    best = list(map(int, (root / "best.txt").read_text().split()))
+                    self.assertEqual(verify(best, n), metrics["best_score"])
+                    self.assertGreaterEqual(metrics["best_score"], len(original))
+                    for c in cuts:
+                        moves = flip_sequence(c["best_permutation"])
+                        self.assertEqual(verify(c["best_permutation"], n), c["best_score"])
+                        self.assertEqual(c["start_score"], len(original) - c["cut"])
+                        self.assertGreaterEqual(c["best_score"], c["start_score"])
+                        self.assertEqual(moves[c["best_score"] - c["start_score"]:], original[c["cut"]:])
+                        self.assertLessEqual(c["best_score"], metrics["best_score"])
+                    self.assertEqual(any(c["subrecord_parent_uses"] for c in cuts), mode == "carry")
+            self.assertEqual(*positions)
+
+    def test_cut_policy_without_a_positive_cut(self):
+        with TemporaryDirectory() as directory:
+            run = run_solver(directory, 9, "--algorithm", "fixed-point-beam", "--cut-policy", "carry",
+                             "--pivot-limit", "0", "--max-generated-nodes", "2000")
+            _, metrics = self.assert_valid(directory, run, 9, node_limit=2000)
+            self.assertEqual([(c["cut"], c["start_score"]) for c in metrics["cuts"]], [(0, 0)])
+            self.assertEqual(metrics["cuts"][0]["best_score"], metrics["best_score"])
+
     def test_terminal_beam_matches_full_replay_at_width_one(self):
         # Independent oracle: score each child from its original start. The
         # native solver instead scores only the extension from the saved end.

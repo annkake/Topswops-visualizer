@@ -16,6 +16,8 @@ benchmark: $(BIN)/topswops-benchmark
 $(BIN)/topswops-benchmark: solver/topswops.cpp solver/benchmark.hpp solver/comparison.hpp solver/terminal_chain.hpp $(BENCH_BUILD) | $(BIN)
 	python3 benchmark/build.py $@ $(CXX) $(BENCH_CXXFLAGS)
 research-bench: benchmark $(LEGACY_BENCH)
+$(BIN)/n39-history-replay: research/n39_history_replay.cpp $(BIN)/topswops | $(BIN)
+	$(CXX) $(CXXFLAGS) $< -o $@
 $(LEGACY_BENCH): solver/benchmark.hpp benchmark/solvers/legacy.hpp $(BENCH_BUILD) | $(BIN)
 	python3 benchmark/build.py $@ $(CXX) $(BENCH_CXXFLAGS)
 $(BIN)/test-forward-bound: tests/forward_bound.cpp $(BIN)/topswops | $(BIN)

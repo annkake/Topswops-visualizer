@@ -28,12 +28,25 @@ else:
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_VARIANTS = ROOT / "benchmark/configs/experiments.json"
+IMPROVEMENT_OPTIONS = {
+    "--flat-beam": "flat_beam", "--split-bound": "split_bound", "--reachable-bound": "reachable_bound",
+    "--adaptive-cuts": "adaptive_cuts", "--proof-nodes": "proof_nodes_per_round",
+    "--proof-every": "proof_every", "--proof-horizon": "proof_horizon", "--proof-cache": "proof_cache_limit",
+}
+IMPROVEMENT_FLAGS = {"flat_beam", "split_bound", "reachable_bound", "adaptive_cuts"}
+LEARNING_OPTIONS = {
+    "--learning-search": "learning_search", "--learning-start": "start_horizon",
+    "--learning-stall": "stall_rounds", "--learning-beam-nodes": "beam_node_cap",
+}
 OPTIONS = {
     "--beam-width": "beam_width", "--pivot-limit": "pivot_limit",
     "--beam-extra-depth": "beam_extra_depth", "--nodes": "dfs_round_nodes",
     "--diverse-beam": "diverse_beam", "--algorithm": "algorithm", "--compact-forward": "compact_forward",
+    "--all-fixed-points": "all_fixed_points", "--history-beam": "history_beam", "--cut-policy": "cut_policy",
+    **IMPROVEMENT_OPTIONS, **LEARNING_OPTIONS,
 }
-BOOLEAN_OPTIONS = {"diverse_beam", "compact_forward"}
+BOOLEAN_OPTIONS = {"diverse_beam", "compact_forward", "all_fixed_points", "history_beam",
+                   "learning_search"} | IMPROVEMENT_FLAGS
 ALGORITHMS = {"hybrid", "fixed-point-beam", "reverse-beam", "wildcard-beam", "forward-dfs", "backward-dfs",
               "forward-led", "forward-focused", "chain-dfs", "terminal-dfs", "random", "hill-climb", "annealing", "simple-beam"}
 DEFAULT_CONFIG = {
@@ -85,13 +98,32 @@ def prepare_variants(path):
             key = OPTIONS[option]
             if key in BOOLEAN_OPTIONS:
                 effective[key] = True
-            elif key == "algorithm":
+            elif key in {"algorithm", "cut_policy"}:
                 effective[key] = next(rest, "")
             else:
                 value = next(rest, "")
                 if not re.fullmatch(r"[0-9]+", value):
                     raise ValueError(f"{option} requires an unsigned integer")
                 effective[key] = int(value)
+        if effective["algorithm"] in {"fixed-point-beam", "reverse-beam", "wildcard-beam", "simple-beam"} and not effective["beam_width"]:
+            raise ValueError(f"{name}: beam mode requires positive beam_width")
+        if (effective.get("all_fixed_points") or effective.get("history_beam")
+                or effective.get("cut_policy", "global") != "global") and effective["algorithm"] != "fixed-point-beam":
+            raise ValueError(f"{name}: fixed-point options require fixed-point-beam")
+        if effective.get("compact_forward") and effective["algorithm"] not in {
+            "hybrid", "forward-dfs", "forward-led", "forward-focused",
+        }:
+            raise ValueError(f"{name}: compact_forward requires an algorithm with forward DFS")
+        if effective.get("learning_search"):
+            if (effective["algorithm"] != "fixed-point-beam" or effective.get("cut_policy", "global") != "global"
+                    or effective.get("adaptive_cuts")):
+                raise ValueError(f"{name}: learning_search requires fixed-point-beam with global cut policy")
+            if effective["pivot_limit"] == DEFAULT_CONFIG["pivot_limit"]:
+                effective["pivot_limit"] = 4096
+            for key, value in {"start_horizon": 120, "stall_rounds": 32, "beam_node_cap": 2000000,
+                               "proof_nodes_per_round": 20000, "proof_every": 8, "proof_cache_limit": 250000,
+                               "proof_horizon": effective["pivot_limit"]}.items():
+                effective.setdefault(key, value)
         config_args = []
         for option, key in OPTIONS.items():
             if key not in effective:
@@ -102,12 +134,6 @@ def prepare_variants(path):
                     config_args.append(option)
             else:
                 config_args.extend((option, str(effective[key])))
-        if effective["algorithm"] in {"fixed-point-beam", "reverse-beam", "wildcard-beam", "simple-beam"} and not effective["beam_width"]:
-            raise ValueError(f"{name}: beam mode requires positive beam_width")
-        if effective.get("compact_forward") and effective["algorithm"] not in {
-            "hybrid", "forward-dfs", "forward-led", "forward-focused",
-        }:
-            raise ValueError(f"{name}: compact_forward requires an algorithm with forward DFS")
         variants.append({
             "name": name, "binary": str(binary), "binary_sha256": binary_hash, "build": build,
             "config": requested, "config_sha256": digest(config_path) if config_path else None,
@@ -120,11 +146,14 @@ def validate_setting(key, value):
     if key == "algorithm":
         if not isinstance(value, str) or value not in ALGORITHMS:
             raise ValueError(f"unknown algorithm: {value!r}")
+    elif key == "cut_policy":
+        if value not in ("global", "restart", "carry"):
+            raise ValueError("cut_policy must be global, restart or carry")
     elif key in BOOLEAN_OPTIONS:
         if type(value) is not bool:
             raise ValueError(f"{key} must be boolean")
     else:
-        integer(value, key, low=int(key == "dfs_round_nodes"))
+        integer(value, key, low=int(key in {"dfs_round_nodes", "proof_every", "stall_rounds"}))
 
 
 def host_info():
@@ -151,16 +180,32 @@ def metrics_number(value, name):
 def validate_metrics(metrics, case, budget, config):
     if type(metrics.get("schema_version")) is not int or metrics["schema_version"] != 1 or metrics.get("status") != "ok":
         raise ValueError("unexpected metrics schema or status")
+    initial_score = case.get("initial_score", 0)
     for name, expected in {
-        "n": case["n"], "seed": case["seed"], "initial_score": 0, **budget,
+        "n": case["n"], "seed": case["seed"], "initial_score": initial_score, **budget,
     }.items():
         value = metrics.get(name)
         if (expected is not None and type(value) is not int) or value != expected:
             raise ValueError(f"metrics {name} differs from input")
     for name, value in config.items():
-        actual = metrics["config"].get(name, False) if name == "compact_forward" else metrics["config"].get(name)
+        default = False if name in {"compact_forward", "all_fixed_points", "history_beam"} else None
+        if name == "cut_policy":
+            default = "global"
+        actual = (metrics.get("improvements", {}).get(name, False if name in IMPROVEMENT_FLAGS else None)
+                  if name in IMPROVEMENT_OPTIONS.values() else metrics["config"].get(name, default))
+        if name in LEARNING_OPTIONS.values():
+            actual = "learning" in metrics if name == "learning_search" else metrics.get("learning", {}).get(name)
         if actual != value or type(actual) is not type(value):
             raise ValueError(f"effective config differs for {name}")
+    if config.get("learning_search"):
+        learning = metrics["learning"]
+        if learning["proof_kind"] != ("wildcard" if case["n"] <= 63 else "concrete"):
+            raise ValueError("learning proof kind differs from deck size")
+        if not config["proof_nodes_per_round"] and (
+            learning["certified_prefix"] is not None or learning["certified_anchor_count"]
+            or metrics["improvements"]["proof_attempts"]
+        ):
+            raise ValueError("proof-disabled trial reported a certificate or proof attempt")
     time_ms = budget["time_limit_ms"]
     nodes = budget["max_generated_nodes"]
     budget_type = ("time_and_nodes" if nodes is not None else "time") if time_ms is not None else "nodes"
@@ -184,7 +229,9 @@ def validate_metrics(metrics, case, budget, config):
         raise ValueError("unexpected node-limit stop")
     score = integer(metrics["best_score"], "best_score")
     history = metrics["history"]
-    if not isinstance(history, list) or not history or history[0] != {"time_ms": 0, "generated_nodes": 0, "score": 0}:
+    if not isinstance(history, list) or not history or history[0] != {
+        "time_ms": 0, "generated_nodes": 0, "score": initial_score,
+    }:
         raise ValueError("invalid initial history event")
     previous_time, previous_nodes, previous_score = 0, 0, -1
     for event in history:
@@ -210,6 +257,8 @@ def resume_result(directory, root, case, variant):
             return None
         attempt = (root / result["attempt"]).resolve()
         expected = {"input.json", "metrics.json", "best.txt", "stdout.log", "stderr.log"}
+        if "initial_permutation" in case:
+            expected.add("initial.txt")
         if attempt.parent != directory or result["sha256"].keys() != expected:
             return None
         if result == read_json(attempt / "result.json") and all(
@@ -233,8 +282,16 @@ def run_case(root, variant, case, plan, resume):
         attempt_number += 1
     attempt.mkdir()
     budget = plan["budget"]
-    command = [str(root / "bin" / name), str(case["n"]), "--benchmark", "--initial-only",
-               "--seed", str(case["seed"]), "--metrics-json", "metrics.json", *variant["solver_args"]]
+    initial = case.get("initial_permutation")
+    config = {**variant["effective_config"], "initial_only": initial is None}
+    command = [str(root / "bin" / name), str(case["n"]), "--benchmark"]
+    if initial is None:
+        command.append("--initial-only")
+        initial = list(range(1, case["n"] + 1))
+    else:
+        (attempt / "initial.txt").write_text(" ".join(map(str, initial)) + "\n", encoding="ascii")
+        command.extend(("--record-start", "initial.txt"))
+    command.extend(("--seed", str(case["seed"]), "--metrics-json", "metrics.json", *variant["solver_args"]))
     for key, value in budget.items():
         if value is not None:
             command.extend(("--" + key.replace("_", "-"), str(value)))
@@ -244,8 +301,8 @@ def run_case(root, variant, case, plan, resume):
     result = {**case, "variant": name, "attempt": str(attempt.relative_to(root)),
               "status": "error", "failure_reason": None, "error": None}
     write_json(attempt / "input.json", {
-        **case, "variant": name, "budget": budget, "initial_permutation": list(range(1, case["n"] + 1)),
-        "argv": command, "config": variant["effective_config"], "binary_sha256": variant["binary_sha256"],
+        **case, "variant": name, "budget": budget, "initial_permutation": initial,
+        "argv": command, "config": config, "binary_sha256": variant["binary_sha256"],
         "timeout_seconds": timeout, "verification_timeout_seconds": plan["verification_timeout_s"],
     })
     start = time.perf_counter()
@@ -261,7 +318,10 @@ def run_case(root, variant, case, plan, resume):
     if result.get("returncode") == 0:
         try:
             metrics = read_json(attempt / "metrics.json")
-            validate_metrics(metrics, case, budget, variant["effective_config"])
+            validate_metrics(metrics, case, budget, config)
+            if plan.get("phase_timing"):
+                for key in ("proof_elapsed_ms", "internal_verification_elapsed_ms", "search_other_elapsed_ms"):
+                    metrics_number(metrics[key], key)
         except TimeoutError as error:
             result.update(status="timeout", failure_reason="search_overrun", error=str(error))
             result["reported_search_elapsed_ms"] = metrics["search_elapsed_ms"]
@@ -274,6 +334,10 @@ def run_case(root, variant, case, plan, resume):
                 if deck != read_permutation(attempt / "stdout.log", case["n"]):
                     raise ValueError("solver stdout differs from best.txt")
                 verify(deck, case["n"], metrics["best_score"], plan["verification_timeout_s"])
+                learning = metrics.get("learning")
+                if learning and learning["reference_permutation"]:
+                    verify(learning["reference_permutation"], case["n"], learning["reference_score"],
+                           plan["verification_timeout_s"])
                 result.update(status="ok", metrics=metrics)
             except TimeoutError as error:
                 result.update(status="timeout", failure_reason="verification_timeout", error=str(error))
@@ -292,7 +356,7 @@ def run_case(root, variant, case, plan, resume):
     return result, False
 
 
-def run(root, plan, cases, resume):
+def run(root, plan, cases, resume, progress=False):
     manifest_path = root / "manifest.json"
     cases_path = root / "cases.json"
     if manifest_path.exists():
@@ -322,10 +386,27 @@ def run(root, plan, cases, resume):
     def run_pair(task):
         return run_case(root, *task, plan, resume)
 
-    tasks = [(variant, case) for index, case in enumerate(cases)
-             for variant in (variants if index % 2 == 0 else reversed(variants))]
-    with ThreadPoolExecutor(max_workers=plan["jobs"]) as executor:
-        completed = list(executor.map(run_pair, tasks))
+    def order(index, case):
+        if plan.get("variant_order") != "rotate-by-repeat":
+            return variants if index % 2 == 0 else reversed(variants)
+        # Across repeated seeds at each N, every setting runs in every position.
+        offset = case["repeat_id"] % len(variants)
+        return variants[offset:] + variants[:offset]
+
+    tasks = [(variant, case) for index, case in enumerate(cases) for variant in order(index, case)]
+    completed = []
+
+    def collect(results):
+        for row, reused in results:
+            completed.append((row, reused))
+            if progress and len(completed) % len(variants) == 0:
+                print(f"[{len(completed) // len(variants)}/{len(cases)}] {row['case_id']}", flush=True)
+
+    if plan["jobs"] == 1:
+        collect(map(run_pair, tasks))
+    else:
+        with ThreadPoolExecutor(max_workers=plan["jobs"]) as executor:
+            collect(executor.map(run_pair, tasks))
     rows = [row for row, _ in completed]
     write_summary(root, rows)
     statuses = Counter(row["status"] for row in rows)

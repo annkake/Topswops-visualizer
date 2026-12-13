@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 #include <utility>
 #include <unordered_map>
@@ -277,6 +278,14 @@ const std::vector<Deck>& seed_decks() {
 struct RecordSettings {
     int beam_percent = -1, forward_percent = -1, fixed_weight = -1;
     bool forward_bound = false;
+    bool all_fixed_points = false, history_beam = false;
+    std::string cut_policy = "global";
+};
+
+struct CutIncumbent {
+    Count cut;
+    Result start, best;
+    Count visits = 0, subrecord_parent_uses = 0;
 };
 
 class Solver {
@@ -286,6 +295,7 @@ public:
     std::mt19937_64 rng;
     fs::path checkpoint;
     Result best;
+    std::vector<CutIncumbent> cuts;
     Count budget = 0;
     bool exact = false;
     bool diverse_beam = false;
@@ -498,7 +508,8 @@ public:
     // Explore many predecessors at the same depth. The reference history is
     // injected at every layer, so later pruning cannot discard every route
     // that follows the parent's long, already verified suffix.
-    void reverse_beam(const Result& parent, Count cut, std::size_t width) {
+    void reverse_beam(const Result& parent, Count cut, std::size_t width, Result* local = nullptr) {
+        const Result& incumbent = local ? *local : best;
         struct Node { Deck cards; std::int64_t rank; int largest; };
         struct Hash {
             std::size_t operator()(const Deck& p) const noexcept {
@@ -536,7 +547,7 @@ public:
                     if (benchmark) benchmark->generate();
                     Deck q = parent_node.cards;
                     flip(q, k);
-                    offer(q, suffix + depth);
+                    offer_reverse(q, suffix + depth, local);
                     if (benchmark) benchmark->check_nodes();
 
                     // No later reverse move can touch positions beyond the
@@ -545,7 +556,7 @@ public:
                     int largest = parent_node.largest;
                     while (largest > 1 && q[largest - 1] != largest) --largest;
                     if (largest == 1 ||
-                        prune_reverse(q, largest, suffix + depth, best.length, [](int) { return false; })) continue;
+                        prune_reverse(q, largest, suffix + depth, incumbent.length, [](int) { return false; })) continue;
                     Deck key(q.begin(), q.begin() + largest);
                     int fixed = 0, opposite = 0;
                     for (int i = 0; i < largest; ++i) {
@@ -570,7 +581,11 @@ public:
     // A suffix reads only some of the card labels. Leave every other label
     // unassigned until a backward move needs it at its matching position.
     // The same symbolic state represents every completion of its zero slots.
-    void wildcard_beam(const Result& parent, Count cut, std::size_t width) {
+    // The optional layer observer lets the research replay follow a known path.
+    template<class Observe = std::nullptr_t>
+    void wildcard_beam(const Result& parent, Count cut, std::size_t width, Observe observe = nullptr,
+                       Result* local = nullptr) {
+        const Result& incumbent = local ? *local : best;
         using Mask = std::uint64_t;
         struct Node {
             std::array<unsigned char, 64> cards{};
@@ -644,14 +659,14 @@ public:
                     if (benchmark) benchmark->generate();
                     Node child = node;
                     undo(child, k);
-                    if (steps > best.length) {
+                    if (steps > incumbent.length) {
                         Deck full(child.cards.begin(), child.cards.begin() + n);
                         int unused = 1;
                         for (int& v : full) if (v == 0) {
                             while (!(child.free & bit(unused))) ++unused;
                             v = unused++;
                         }
-                        offer(full, steps);
+                        offer_reverse(full, steps, local);
                     }
                     if (benchmark) benchmark->check_nodes();
                     // Positions above the largest allowed move stay untouched;
@@ -659,7 +674,7 @@ public:
                     int m = node.largest;
                     while (m > 1 && !allowed(child, m)) --m;
                     if (m == 1 ||
-                        prune_reverse(child.cards, m, steps, best.length,
+                        prune_reverse(child.cards, m, steps, incumbent.length,
                                       [&](int k) { return child.free & bit(k); })) continue;
                     // Slots beyond m can never move. Inside it, known labels
                     // above m are equivalent blockers, distinct from blank 0.
@@ -690,6 +705,9 @@ public:
                 if (interrupted) return;
             }
             retain_beam(next, width);
+            if constexpr (!std::is_same_v<Observe, std::nullptr_t>) {
+                if (!observe(depth, next)) return;
+            }
             layer.swap(next);
         }
     }
@@ -749,14 +767,38 @@ public:
         }
     }
 
-    // Choose a real high fixed point on the parent's trajectory. Reversing
+    void initialize_cuts(Count pivot_limit) {
+        const Count limit = std::min(best.length, pivot_limit);
+        if (limit == 0) {
+            cuts.push_back({0, best, best});
+            return;
+        }
+        const Count count = std::min<Count>(8, limit);
+        Count lower = 0, t = 0;
+        Deck state = best.deck;
+        for (Count i = 0; i < count; ++i) {
+            const Count upper = lower + limit / count + (i < limit % count);
+            const Count cut = std::uniform_int_distribution<Count>(lower + 1, upper)(rng);
+            while (t < cut) {
+                if (interrupted) return;
+                if (benchmark) benchmark->forced_flip();
+                flip(state, state.front());
+                ++t;
+            }
+            Result start{state, best.length - cut};
+            cuts.push_back({cut, start, start});
+            lower = upper;
+        }
+    }
+
+    // Choose a concrete fixed point on the parent's trajectory. Reversing
     // there produces a new predecessor with exactly the same remaining run.
-    void fixed_point_beam(const Result& parent, Count horizon, std::size_t width) {
+    void fixed_point_beam(const Result& parent, Count horizon, std::size_t width, Result* local = nullptr) {
         Deck state = parent.deck;
         Result anchor;
         Count seen = 0;
         int previous = 1;
-        const int low = std::max(2, n - n / 3);
+        const int low = tuning.all_fixed_points ? 2 : std::max(2, n - n / 3);
         for (Count cut = 0; cut <= horizon && !interrupted; ++cut) {
             check_deadline();
             for (int k = low; k <= n; ++k) {
@@ -775,9 +817,9 @@ public:
         if (interrupted) return;
         if (benchmark) benchmark->generate();
         if (anchor.deck.empty()) anchor = parent;
-        else offer(anchor.deck, anchor.length);
-        if (n <= 63) wildcard_beam(anchor, 0, width);
-        else reverse_beam(anchor, 0, width);
+        else offer_reverse(anchor.deck, anchor.length, local);
+        if (n <= 63) wildcard_beam(anchor, 0, width, nullptr, local);
+        else reverse_beam(anchor, 0, width, local);
     }
 
     void print_bound_stats(std::ostream& stream) const {
@@ -789,12 +831,30 @@ public:
     void write_metrics(std::ostream& out, Count seed, Count beam_width, Count pivot_limit, Count round_nodes,
                        const std::string& algorithm) const {
         benchmark->write(out, n, seed, best.length, size_prunes, label_prunes, depth_prunes, memo_hits, depth_cache.size());
+        if (tuning.cut_policy != "global") {
+            out << ",\n  \"cuts\": [";
+            for (std::size_t i = 0; i < cuts.size(); ++i) {
+                const auto& cut = cuts[i];
+                out << (i ? ", " : "") << "{\"cut\": " << cut.cut << ", \"start_score\": " << cut.start.length
+                    << ", \"best_score\": " << cut.best.length << ", \"visits\": " << cut.visits
+                    << ", \"subrecord_parent_uses\": " << cut.subrecord_parent_uses << ", \"best_permutation\": [";
+                for (int j = 0; j < n; ++j) out << (j ? ", " : "") << cut.best.deck[j];
+                out << "]}";
+            }
+            out << "]";
+        }
         write_benchmark_config(out, algorithm, beam_width, pivot_limit, beam_extra_depth, round_nodes,
                                diverse_beam, compact_forward, benchmark->record_start, tuning.beam_percent,
-                               tuning.forward_percent, tuning.fixed_weight, tuning.forward_bound);
+                               tuning.forward_percent, tuning.fixed_weight, tuning.forward_bound,
+                               tuning.all_fixed_points, tuning.history_beam, tuning.cut_policy);
     }
 
 private:
+    void offer_reverse(const Deck& deck, Count length, Result* local) {
+        offer(deck, length);
+        if (local && length > local->length) *local = {deck, length};
+    }
+
     void check_deadline() const {
         if (!benchmark) return;
         if (interrupted) throw Benchmark::Stop{"interrupted", Benchmark::Clock::now()};
@@ -938,10 +998,36 @@ private:
                 std::nth_element(first, middle, last, [](const Node& a, const Node& b) { return a.rank > b.rank; });
             }
         };
-        const auto reserve = diverse_beam ? width / 4 : 0;
+        const auto reserve = (diverse_beam || tuning.history_beam) ? width / 4 : 0;
         const auto elite = width - reserve;
         select(candidates.begin(), candidates.begin() + elite, candidates.end());
         if (!reserve) {
+            candidates.resize(width);
+            return;
+        }
+        if (tuning.history_beam) {
+            // After undoing k, the old top (the preceding inverse move) is
+            // in slot k. Both moves can thus be read from the resulting deck.
+            auto history = [](const Node& node) {
+                const int k = node.cards[0];
+                return (std::uint64_t{static_cast<unsigned>(node.cards[k - 1])} << 32)
+                     | static_cast<unsigned>(k);
+            };
+            auto first = candidates.begin() + elite;
+            std::size_t comparisons = 0;
+            std::sort(first, candidates.end(), [&](const Node& a, const Node& b) {
+                if ((++comparisons % 1024) == 0) check_deadline();
+                return a.rank > b.rank;
+            });
+            std::unordered_set<std::uint64_t> represented;
+            for (auto it = candidates.begin(); it != first; ++it) represented.insert(history(*it));
+            auto kept = first;
+            for (auto it = first; it != candidates.end() && kept != candidates.begin() + width; ++it) {
+                check_deadline();
+                if (represented.insert(history(*it)).second) std::iter_swap(kept++, it);
+            }
+            // If every history already has a representative, fill by rank.
+            if (kept != candidates.begin() + width) select(kept, candidates.begin() + width, candidates.end());
             candidates.resize(width);
             return;
         }
@@ -1121,6 +1207,8 @@ void run_heuristic(Solver& solver, const std::vector<Result>& starts, Count roun
                    Count nodes, Count beam_width, Count pivot_limit, Algorithm algorithm = Algorithm::hybrid) {
     const int n = solver.n;
     Result walk = solver.best;
+    if (algorithm == Algorithm::fixed_point_beam && solver.tuning.cut_policy != "global")
+        solver.initialize_cuts(pivot_limit);
     for (Count r = 0; !interrupted && (solver.benchmark || forever || r < rounds); ++r) {
         if (solver.benchmark) {
             solver.benchmark->check_nodes();
@@ -1129,16 +1217,27 @@ void run_heuristic(Solver& solver, const std::vector<Result>& starts, Count roun
         if (beam_only(algorithm) || (algorithm == Algorithm::hybrid && beam_width &&
             (solver.tuning.beam_percent < 0 ? r % 2 == 0 : solver.index(100) < solver.tuning.beam_percent))) {
             // Copy the parent because improvements replace solver.best.
-            Result parent = solver.best;
-            if (r % 12 == 10) parent = starts[solver.index(static_cast<int>(starts.size()))];
+            CutIncumbent* cut = nullptr;
+            Result parent;
+            if (!solver.cuts.empty()) {
+                cut = &solver.cuts[r % solver.cuts.size()];
+                parent = solver.tuning.cut_policy == "carry" ? cut->best : cut->start;
+                ++cut->visits;
+                if (parent.length > cut->start.length && parent.length < solver.best.length)
+                    ++cut->subrecord_parent_uses;
+            } else if (r % 12 == 10) parent = starts[solver.index(static_cast<int>(starts.size()))];
+            else parent = solver.best;
             Count horizon = std::min(parent.length, pivot_limit);
+            // Keep the original suffix's flip sequence on every visit.
+            if (cut) horizon = std::min(horizon, parent.length - cut->start.length);
             switch (solver.index(4)) {
                 case 0: horizon = std::min<Count>(horizon, 120); break;
                 case 1: horizon = std::min<Count>(horizon, 400); break;
                 case 2: horizon = std::min<Count>(horizon, 1500); break;
             }
             if (algorithm == Algorithm::fixed_point_beam) {
-                solver.fixed_point_beam(parent, horizon, static_cast<std::size_t>(beam_width));
+                solver.fixed_point_beam(parent, horizon, static_cast<std::size_t>(beam_width),
+                                        cut ? &cut->best : nullptr);
                 solver.flush_best();
                 continue;
             }
@@ -1285,6 +1384,13 @@ int main(int argc, char** argv) {
             else if (arg == "--round-checkpoint") round_checkpoint = true;
             else if (arg == "--bound-stats") bound_stats = true;
             else if (arg == "--diverse-beam") diverse_beam = true;
+            else if (arg == "--all-fixed-points") tuning.all_fixed_points = true;
+            else if (arg == "--history-beam") tuning.history_beam = true;
+            else if (arg == "--cut-policy") {
+                tuning.cut_policy = value();
+                if (tuning.cut_policy != "global" && tuning.cut_policy != "restart" && tuning.cut_policy != "carry")
+                    throw std::runtime_error("--cut-policy requires global, restart or carry");
+            }
             else if (arg == "--checkpoint") checkpoint = value();
             else if (arg == "--initial") initial = value();
             else if (arg == "--records") { records_path = value(); records_explicit = true; }
@@ -1312,7 +1418,7 @@ int main(int argc, char** argv) {
             else if (arg == "--help") {
                 std::cout << "topswops [N] [--rounds R | --forever | --exact | --exact-tail H | --keep-suffix MOVES] [--nodes B] "
                              "[--seed S] [--interval-swaps] [--beam-width W] [--pivot-limit K] [--beam-extra-depth D] [--diverse-beam] "
-                             "[--algorithm fixed-point-beam] [--checkpoint FILE] [--round-checkpoint] [--bound-stats] [--initial FILE] [--records FILE]\n"
+                             "[--algorithm fixed-point-beam [--all-fixed-points] [--history-beam] [--cut-policy global|restart|carry]] [--checkpoint FILE] [--round-checkpoint] [--bound-stats] [--initial FILE] [--records FILE]\n"
                              "topswops N --benchmark (--initial-only | --record-start FILE) --metrics-json FILE\n"
                              "    [--time-limit-ms MS] [--max-generated-nodes B] (at least one budget)\n"
                              "    [--seed S] [--nodes B] [--beam-width W] [--pivot-limit K] [--beam-extra-depth D] [--diverse-beam]\n"
@@ -1333,6 +1439,10 @@ int main(int argc, char** argv) {
         if (keep_suffix && (exact || exact_tail || forever))
             throw std::runtime_error("--keep-suffix requires a finite conditional search");
         if (!nodes && !exact && !exact_tail && !keep_suffix) throw std::runtime_error("--nodes must be positive");
+        if ((tuning.all_fixed_points || tuning.history_beam || tuning.cut_policy != "global") && algorithm != "fixed-point-beam")
+            throw std::runtime_error("fixed-point options require --algorithm fixed-point-beam");
+        if (tuning.cut_policy != "global" && (exact || exact_tail || keep_suffix))
+            throw std::runtime_error("--cut-policy requires a heuristic search");
         const int n = static_cast<int>(size);
         std::signal(SIGINT, interrupt);
         std::signal(SIGTERM, interrupt);

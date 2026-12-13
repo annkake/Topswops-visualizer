@@ -84,6 +84,8 @@ def paired_comparison(base, other, draws=10000, seed=1):
             "pairs": len(scores), "mean_raw_difference": statistics.mean(raw_diffs),
             "raw_ci95": [percentile(raw_draws, p) for p in (0.025, 0.975)],
             "baseline_max": max_a, "candidate_max": max_b, "highest_score_improved": max_b > max_a,
+            "wins": sum(diff > 0 for diff in raw_diffs), "ties": raw_diffs.count(0),
+            "losses": sum(diff < 0 for diff in raw_diffs),
         }
     estimate = statistics.mean(actual) if actual else None
     ci95 = [percentile(combined_draws, p) / len(actual) for p in (0.025, 0.975)] if actual else None
@@ -127,10 +129,24 @@ def analyze(summary, manifest, baseline, draws=10000, seed=1):
                 "at_known_maximum": sum(n < len(MAXIMA) and h[-1]["score"] == MAXIMA[n] for h in histories),
             }
         analyses[variant] = curves
+    comparisons = {name: paired_comparison(variants[baseline], rows, draws, seed)
+                   for name, rows in variants.items() if name != baseline}
+    additional = manifest["plan"].get("additional_comparisons", [])
+    for base, candidate in additional:
+        comparisons[f"{candidate} vs {base}"] = paired_comparison(variants[base], variants[candidate], draws, seed)
+    strata = {}
+    if manifest["plan"].get("stratify_by_proof_kind"):
+        pairs = [(baseline, name, name) for name in variants if name != baseline]
+        pairs += [(base, candidate, f"{candidate} vs {base}") for base, candidate in additional]
+        for kind in ("wildcard", "concrete"):
+            stratum = {name: [row for row in rows if (row["n"] <= 63) == (kind == "wildcard")]
+                       for name, rows in variants.items()}
+            if any(stratum.values()):
+                strata[kind] = {name: paired_comparison(stratum[base], stratum[candidate], draws, seed)
+                               for base, candidate, name in pairs}
     return {"schema_version": 1, "baseline": baseline, "bootstrap_draws": draws, "bootstrap_seed": seed,
             "practical_percent": PRACTICAL_PERCENT, "axis": axis, "axis_values": grid, "curves": analyses,
-            "comparisons": {name: paired_comparison(variants[baseline], rows, draws, seed)
-                            for name, rows in variants.items() if name != baseline}}
+            "comparisons": comparisons, "comparisons_by_proof_kind": strata}
 
 
 def report_style():
@@ -258,6 +274,7 @@ for (const toggle of panel.querySelectorAll("[data-toggle-series]")) {
 
 def html_report(summary, manifest, cases, analysis):
     totals, breakdown, efficiency, by_n_diffs, excluded = [], [], [], [], []
+    records, learning_rows, timing_rows = [], [], []
     sizes = sorted({str(case["n"]) for case in cases}, key=int)
     counters = ("generated_nodes", "expanded_nodes", "forced_flips", "size_prunes", "label_prunes", "depth_prunes",
                 "beam_prunes", "duplicate_nodes", "depth_cache_hits", "depth_cache_misses", "depth_cache_states")
@@ -296,6 +313,24 @@ def html_report(summary, manifest, cases, analysis):
                               label((row["expanded_per_second"] or {}).get("mean"), 0)))
             efficiency.append((name, n, *(label(row["counters_mean"].get(key), 1) for key in counters),
                                label((row["peak_rss_kib"] or {}).get("mean"), 0)))
+            if record := row.get("record"):
+                ok = row["status_counts"].get("ok", 0)
+                records.append((name, n, record["start_score"], record["reference_score"],
+                                f"{record['reached']}/{ok}", f"{record['improved']}/{ok}",
+                                label(record["best_gain"], 0),
+                                label((record["gain_from_start"] or {}).get("mean")),
+                                label((record.get("relative_gain_from_start_percent") or {}).get("mean"), 5),
+                                label((record["time_to_update_ms"] or {}).get("median"), 1)))
+            if info := row.get("learning_mean"):
+                fields = ("learning_anchor_visits", "learning_unique_anchor_visits", "anchor_revisit_rate",
+                          "learning_certified_prefix", "learning_certified_anchor_count", "proof_visited",
+                          "learning_expansions", "learning_horizon")
+                learning_rows.append((name, n, *(label((info.get(k) or {}).get("mean")) for k in fields)))
+            if timing := row.get("timing"):
+                timing_rows.append((name, n, *(label((timing.get(key) or {}).get("mean")) for key in (
+                    "search_other_elapsed_ms", "proof_elapsed_ms", "internal_verification_elapsed_ms",
+                    "verification_elapsed_ms"))))
+    for name, comparison in analysis["comparisons"].items():
         for n, diff in comparison.get("per_n", {}).items():
             by_n_diffs.append((name, n, diff["pairs"], label(diff["mean_raw_difference"]),
                                " ～ ".join(map(label, diff["raw_ci95"])), diff["baseline_max"], diff["candidate_max"]))
@@ -312,12 +347,41 @@ def html_report(summary, manifest, cases, analysis):
     if node_budget is not None:
         budget_labels.append(f"最大 {node_budget:,} 候補 / ケース")
     budget_title = " ＋ ".join(budget_labels)
+    record_section = ("<h2>基準記録への到達・更新</h2>" + table(
+        ("設定", "N", "開始手数", "基準記録", "到達 / 成功", "更新 / 成功", "最高値の対記録差",
+         "開始比の平均増分", "開始比の平均改善率 (%)", "更新までの中央値 ms（更新試行）"), records)
+        if records else "")
+    stratified = [(kind, name, result["pairs"], f"{result['wins']}/{result['ties']}/{result['losses']}",
+                   label(result["improvement_percent"]), " ～ ".join(map(label, result["ci95_percent"] or [])))
+                  for kind, series in analysis.get("comparisons_by_proof_kind", {}).items()
+                  for name, result in series.items()]
+    strata_section = ("<h2>盤面方式別の対応比較</h2>" +
+                      table(("盤面方式", "設定", "ペア", "勝/分/敗", "改善率 (%)", "95% CI (%)"), stratified)
+                      if stratified else "")
+    learning_section = ("<h2>Learning Searchの探索状況</h2>" +
+                        table(("設定", "N", "起点訪問", "異なる起点の訪問", "再探索率", "最終参照の証明済み切断位置",
+                               "最終参照の証明済み起点", "証明ノード", "pivot拡張回数", "最終pivot"), learning_rows)
+                        if learning_rows else "")
+    timing_section = ("<h2>時間の内訳（平均 ms）</h2>" +
+                      table(("設定", "N", "探索時間の残り", "証明探索", "記録採用時の内部検算", "外部の独立再生"),
+                            timing_rows) if timing_rows else "")
+    focus_rows = []
+    for base, candidate in manifest["plan"].get("focus_comparisons", []):
+        key = candidate if base == analysis["baseline"] else f"{candidate} vs {base}"
+        for n, diff in analysis["comparisons"][key]["per_n"].items():
+            focus_rows.append((f"{candidate} − {base}", n, diff["pairs"],
+                               f"{diff['wins']}/{diff['ties']}/{diff['losses']}", label(diff["mean_raw_difference"]),
+                               " ～ ".join(map(label, diff["raw_ci95"])), diff["baseline_max"], diff["candidate_max"]))
+    focus_section = ("<h2>重点比較</h2>" +
+                     table(("候補 − 基準", "N", "ペア数", "候補の勝/分/敗", "平均差（手）", "95% CI（手）",
+                            "基準の最高", "候補の最高"), focus_rows) if focus_rows else "")
     return f"""<!doctype html>
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Topswops ベンチマーク</title>
 <style>{report_style()}</style>
 <main><header class="report-header"><h1>Topswops ベンチマーク</h1>
 <p>{budget_title} ／ 基準 {escape(analysis["baseline"])} ／ {escape(manifest["plan"]["preset"])}</p></header>
+{focus_section}
 <h2>最良スコアの推移</h2>
 <p>線は中央値、帯は第1〜第3四分位です。比較する設定を凡例から選べます。</p>
 {curve_chart(sizes, analysis)}
@@ -329,6 +393,10 @@ N≤4 は総合比較から除外します。成功率の分母からは未対�
 <p>層別対応ありブートストラップ {analysis["bootstrap_draws"]:,} 回。破線は実用差の基準 +{PRACTICAL_PERCENT:g}%。
 対応ペア数が少ない N では区間が狭くなり得ます。結果は測定した N に限ります。</p>
 {forest(analysis["comparisons"])}
+{strata_section}
+{record_section}
+{learning_section}
+{timing_section}
 <h2>N 別のスコアと処理速度</h2>
 {table(("設定", "N", "成功件数", "平均", "中央値", "標準偏差", "最小", "最大", "p25", "p75",
         "平均 AUC", "既知最適値に到達", "平均探索 ms", "最大超過 ms", "平均解放 ms", "生成/秒", "展開/秒"), breakdown)}

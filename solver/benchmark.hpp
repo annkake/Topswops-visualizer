@@ -105,7 +105,7 @@ struct Benchmark {
             out << (i ? "," : "") << "\n    {\"time_ms\": " << event.time_ms
                 << ", \"generated_nodes\": " << event.generated_nodes << ", \"score\": " << event.score << "}";
         }
-        out << "\n  ],\n  \"best_permutation_path\": \"best.txt\",\n  \"config\": ";
+        out << "\n  ],\n  \"best_permutation_path\": \"best.txt\"";
     }
 };
 
@@ -113,8 +113,10 @@ inline void write_benchmark_config(std::ostream& out, std::string_view algorithm
                                    Benchmark::Count pivot_limit, Benchmark::Count beam_extra_depth,
                                    Benchmark::Count round_nodes, bool diverse_beam, bool compact_forward = false,
                                    bool record_start = false, int beam_percent = -1, int forward_percent = -1,
-                                   int fixed_weight = -1, bool forward_bound = false) {
-    out << "{\"algorithm\": \"" << algorithm << "\", \"initial_only\": " << (record_start ? "false" : "true") << ", \"beam_width\": " << beam_width
+                                   int fixed_weight = -1, bool forward_bound = false,
+                                   bool all_fixed_points = false, bool history_beam = false,
+                                   std::string_view cut_policy = "global") {
+    out << ",\n  \"config\": {\"algorithm\": \"" << algorithm << "\", \"initial_only\": " << (record_start ? "false" : "true") << ", \"beam_width\": " << beam_width
         << ", \"pivot_limit\": " << pivot_limit << ", \"beam_extra_depth\": " << beam_extra_depth
         << ", \"dfs_round_nodes\": " << round_nodes
         << ", \"diverse_beam\": " << (diverse_beam ? "true" : "false");
@@ -122,6 +124,9 @@ inline void write_benchmark_config(std::ostream& out, std::string_view algorithm
     if (forward_percent >= 0) out << ", \"forward_percent\": " << forward_percent;
     if (fixed_weight >= 0) out << ", \"fixed_weight\": " << fixed_weight;
     if (forward_bound) out << ", \"forward_bound\": true";
+    if (all_fixed_points) out << ", \"all_fixed_points\": true";
+    if (history_beam) out << ", \"history_beam\": true";
+    if (cut_policy != "global") out << ", \"cut_policy\": \"" << cut_policy << "\"";
     if (compact_forward) out << ", \"compact_forward\": true";
     out << "}\n}\n";
 }
