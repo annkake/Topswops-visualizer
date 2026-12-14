@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topswops 記録探索の進捗</title>
+<style>
+  :root { color-scheme: light; --ink: #142939; --muted: #4c6374; --line: #dbe5ec; --green: #087358; --blue: #136897; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--ink); background: #eef4f8; font: 16px/1.55 Inter, system-ui, sans-serif; }
+  main { max-width: 1180px; margin: auto; padding: 32px 24px 48px; }
+  header { display: flex; justify-content: space-between; gap: 16px; align-items: end; flex-wrap: wrap; margin-bottom: 22px; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: clamp(1.5rem, 4vw, 2.15rem); letter-spacing: -.02em; line-height: 1.25; }
+  h2 { font-size: 1.12rem; }
+  .status { color: var(--blue); font-weight: 700; margin-top: 6px; }
+  .snapshot, .muted { color: var(--muted); font-size: .84rem; }
+  .cards, .overview, .method-grid { display: grid; gap: 14px; margin-bottom: 14px; }
+  .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .overview { grid-template-columns: 1.2fr 1fr; }
+  .card, section { border: 1px solid var(--line); border-radius: 12px; background: white; }
+  .card { padding: 14px 18px; min-width: 0; }
+  .value { display: block; line-height: 1.32; font-size: clamp(1.08rem, 2.5vw, 1.8rem); font-weight: 750; margin-top: 4px; }
+  .value, td, .bar, .event-gain { font-variant-numeric: tabular-nums; }
+  progress { display: block; width: 100%; height: 9px; margin-top: 8px; accent-color: var(--blue); }
+  section { padding: 17px 18px; min-width: 0; }
+  .bars, .events { margin-top: 10px; }
+  .bar { display: grid; grid-template-columns: 4.6rem 1fr 5rem; gap: 9px; align-items: center; width: 100%;
+         padding: 4px 3px; color: inherit; border: 0; text-align: left; background: transparent; cursor: pointer; }
+  .bar:hover, .bar:focus-visible { background: #ecf7f3; }
+  .bar-track { height: 10px; border-radius: 3px; background: #e7eff1; overflow: hidden; }
+  .bar-fill { display: block; height: 100%; border-radius: inherit; background: #18876d; }
+  .gain { color: var(--green); font-weight: 750; }
+  .bar .gain { text-align: right; }
+  .events { list-style: none; padding: 0; }
+  .events li { display: grid; grid-template-columns: 3.8em 1fr auto; gap: 8px; align-items: baseline;
+               padding: 4px 0; border-bottom: 1px solid #edf2f5; }
+  .events li:last-child { border-bottom: 0; }
+  .methods { margin-bottom: 14px; }
+  .methods > p { margin: 4px 0 13px; }
+  .method-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metric-card { padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; }
+  .metric-card h3 { margin: 0; font-size: .95rem; }
+  .metric-card p { margin: 3px 0 8px; }
+  .method-bars { margin: 8px 0 0; padding: 0; list-style: none; }
+  .method-bar { display: grid; grid-template-columns: 5.4rem minmax(1rem, 1fr) auto; gap: 8px; align-items: center;
+                padding: 4px 0; font-size: .9rem; font-variant-numeric: tabular-nums; }
+  .method-bar b { text-align: right; white-space: nowrap; }
+  .method-bar small { margin-left: .35em; color: var(--muted); font-weight: 400; }
+  .method-bar .bar-fill { background: var(--series-color); }
+  .method-details { border-top: 1px solid var(--line); padding-top: 11px; }
+  .method-details summary { font-weight: 650; cursor: pointer; }
+  .method-details label { margin-top: 9px; width: fit-content; max-width: 100%; }
+  .method-details .metric-card { margin-top: 10px; }
+  .table-section { padding: 0; }
+  .table-heading { padding: 16px 18px 0; }
+  .toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; padding: 13px 18px; }
+  label { font-weight: 650; font-size: .82rem; display: grid; gap: 3px; }
+  input, select { font: inherit; font-size: .95rem; padding: 7px 9px; background: white; color: var(--ink);
+                  border: 1px solid #aebfcd; border-radius: 6px; min-height: 40px; max-width: 100%; }
+  input { width: 11rem; }
+  input:focus-visible, select:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  #matches { margin-left: auto; align-self: center; color: var(--muted); }
+  .table-scroll { overflow: auto; max-height: 65vh; border-top: 1px solid var(--line); border-radius: 0 0 12px 12px; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: right; white-space: nowrap; }
+  th, td { padding: 7px 14px; border-bottom: 1px solid #e8eff3; }
+  th { z-index: 1; position: sticky; top: 0; background: #e8f2f8; font-size: .87rem; }
+  th:first-child, td:first-child, th:last-child, td:last-child { text-align: left; }
+  tbody tr:nth-child(even) { background: #f7fafc; }
+  tbody tr:hover { background: #e9f3f8; }
+  tbody tr:last-child td { border-bottom: 0; }
+  .empty { padding: 16px; text-align: center !important; color: var(--muted); }
+  @media (max-width: 740px) {
+    main { padding: 24px 12px; }
+    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .overview { grid-template-columns: 1fr; }
+    .method-grid { grid-template-columns: 1fr; }
+    .card, section { padding: 12px; }
+    .table-section { padding: 0; }
+    #matches { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>Topswops 記録探索の進捗</h1><p id="status" class="status"></p></div>
+    <p id="snapshot" class="snapshot"></p>
+  </header>
+  <div class="cards">
+    <div class="card"><span class="muted">更新したサイズ</span><strong class="value" id="updated"></strong></div>
+    <div class="card"><span class="muted">改善手数の合計</span><strong class="value gain" id="total-gain"></strong></div>
+    <div class="card"><span class="muted">稼働時間</span><strong class="value" id="elapsed"></strong><progress id="progress" aria-label="探索時間の進捗"></progress></div>
+    <div class="card"><span class="muted">残り時間</span><strong class="value" id="remaining"></strong></div>
+  </div>
+  <section class="methods" aria-labelledby="methods-title">
+    <h2 id="methods-title">探索手法別の寄与</h2>
+    <p class="muted">完了した試行の集計です。持ち上げによる改善も発見元の手法に含みます。同じNが複数の手法に含まれることがあります。</p>
+    <div class="method-grid" id="method-charts"></div>
+    <details class="method-details" id="method-details">
+      <summary>試行数・効率・メモリなど</summary>
+      <label>表示する指標
+        <select id="detail-metric">
+          <option value="efficiency">ワーカー1時間あたりの改善手数</option>
+          <option value="trials">試行数</option>
+          <option value="cpu">CPU時間</option>
+          <option value="rss">最大RSS</option>
+          <option value="depth">深さキャッシュのヒット数</option>
+          <option value="proofNodes">証明探索ノード数</option>
+          <option value="proofHits">証明キャッシュのヒット数</option>
+        </select>
+      </label>
+      <div id="method-detail-chart"></div>
+    </details>
+  </section>
+  <div class="overview">
+    <section><h2>改善手数の上位</h2><div class="bars" id="leaders"></div></section>
+    <section><h2>最近の記録更新</h2><ul class="events" id="events"></ul></section>
+  </div>
+  <section class="table-section" aria-labelledby="scores-title">
+    <h2 class="table-heading" id="scores-title">Nごとの記録</h2>
+    <div class="toolbar">
+      <label>Nまたは範囲<input id="size" type="search" placeholder="例 39、256-512" autocomplete="off"></label>
+      <label>更新状況<select id="filter"><option value="all">すべて</option><option value="updated">更新あり</option><option value="unchanged">更新なし</option></select></label>
+      <label>並べ替え<select id="sort"><option value="n">Nの小さい順</option><option value="gain">改善手数の多い順</option><option value="percent">改善率の高い順</option><option value="best">最高手数の多い順</option></select></label>
+      <span id="matches" aria-live="polite"></span>
+    </div>
+    <div class="table-scroll">
+      <table aria-label="本番開始時からの改善">
+        <thead><tr><th scope="col">N</th><th scope="col">開始時</th><th scope="col">現在の最高</th><th scope="col">改善手数</th><th scope="col">改善率</th><th scope="col">発見元</th></tr></thead>
+        <tbody id="scores"></tbody>
+      </table>
+    </div>
+  </section>
+  <noscript><p>並べ替えと絞り込みを使うにはJavaScriptを有効にしてください。</p></noscript>
+</main>
+<script id="initial-report" type="application/json">__DASHBOARD_SNAPSHOT__</script>
+<script>
+  const get = id => document.getElementById(id);
+  const number = new Intl.NumberFormat("ja-JP");
+  const percent = new Intl.NumberFormat("ja-JP", { minimumFractionDigits: 3, maximumFractionDigits: 4 });
+  const stamp = new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Tokyo" });
+  const modes = { running: "探索中", paused: "一時停止", finished: "完了", prepared: "準備済み" };
+  const phases = { coverage: "全サイズを巡回", adaptive: "集中探索", diversify: "停滞打破", final: "最終確認" };
+  const orders = { n: "n", gain: "gain", percent: "gain_percent", best: "best" };
+  const methodStyles = {
+    A: ["A 従来", "#2479aa"], C: ["C 起点管理", "#087358"], F: ["F 証明", "#7453aa"],
+    R: ["R 再構築", "#a65b11"], chain: ["結合", "#ad4260"],
+  };
+  const decimal = new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 1 });
+  const detailMetrics = {
+    efficiency: ["ワーカー1時間あたりの改善手数", m => m.seconds > 0 ? m.gain * 3600 / m.seconds : null,
+                 v => decimal.format(v) + " 手/h"],
+    trials: ["試行数", m => m.trials, v => number.format(v) + " 回"],
+    cpu: ["CPU時間", m => m.cpu_seconds, v => duration(v)],
+    rss: ["最大RSS", m => m.peak_rss_kib > 0 ? m.peak_rss_kib / 1024 : null, v => decimal.format(v) + " MiB"],
+    depth: ["深さキャッシュのヒット数", m => m.depth_hits, v => number.format(v) + " 回"],
+    proofNodes: ["証明探索ノード数", m => m.proof_nodes, v => number.format(v)],
+    proofHits: ["証明キャッシュのヒット数", m => m.proof_hits, v => number.format(v) + " 回"],
+  };
+  let report;
+
+  const signed = value => (value > 0 ? "+" : "") + number.format(value);
+  const duration = seconds => {
+    const whole = Math.max(0, Math.floor(seconds));
+    return String(Math.floor(whole / 3600)) + ":" +
+      String(Math.floor(whole % 3600 / 60)).padStart(2, "0") + ":" + String(whole % 60).padStart(2, "0");
+  };
+  const set = (id, value) => { get(id).textContent = value; };
+  function element(tag, value, className) {
+    const item = document.createElement(tag);
+    if (value !== undefined) item.textContent = value;
+    if (className) item.className = className;
+    return item;
+  }
+
+  function methodChart(data, title, measure, format, description, extra, ceiling = 0) {
+    const card = element("div", undefined, "metric-card");
+    card.append(element("h3", title));
+    if (description) card.append(element("p", description, "muted"));
+    const values = data.map(measure);
+    const scale = Math.max(ceiling, ...values.filter(Number.isFinite));
+    const list = element("ol", undefined, "method-bars");
+    for (const [index, method] of data.entries()) {
+      const value = values[index];
+      const [label, color] = methodStyles[method.method] ?? [method.method, "#475569"];
+      const item = element("li", undefined, "method-bar");
+      item.style.setProperty("--series-color", color);
+      const track = element("span", undefined, "bar-track");
+      track.setAttribute("aria-hidden", "true");
+      const bar = element("span", undefined, "bar-fill");
+      bar.style.width = (scale && Number.isFinite(value) ? 100 * value / scale : 0) + "%";
+      track.append(bar);
+      const output = element("b", Number.isFinite(value) ? format(value) : "—");
+      if (extra && Number.isFinite(value)) output.append(element("small", extra(method)));
+      item.append(element("span", label), track, output);
+      list.append(item);
+    }
+    card.append(list);
+    return card;
+  }
+
+  function renderMethodDetail() {
+    if (!report.methods?.length) return;
+    const metric = detailMetrics[get("detail-metric").value];
+    get("method-detail-chart").replaceChildren(methodChart(report.methods, ...metric));
+  }
+
+  function renderMethods() {
+    const data = report.methods;
+    get("method-details").hidden = !data?.length;
+    if (!data?.length) {
+      get("method-charts").replaceChildren(element("p", "手法別の集計がありません", "muted"));
+      return;
+    }
+    get("method-charts").replaceChildren(
+      methodChart(data, "更新したNの数", m => m.distinct_updated_sizes, v => number.format(v) + " サイズ"),
+      methodChart(data, "改善手数の合計", m => m.gain, v => signed(v) + " 手"),
+      methodChart(data, "ワーカー使用時間", m => m.seconds, duration, "同時に動いたワーカーの時間を合計"),
+      methodChart(data, "更新率", m => m.trials > 0 ? m.hits / m.trials : null,
+                  v => decimal.format(v * 100) + "%", "完了試行のうち、1サイズ以上を更新した割合",
+                  m => number.format(m.hits) + "/" + number.format(m.trials), 1)
+    );
+    renderMethodDetail();
+  }
+
+  function renderTable() {
+    const query = get("size").value.trim();
+    const range = query.match(/^(\d+)(?:\s*[-–〜]\s*(\d+))?$/);
+    const from = range ? Number(range[1]) : 0;
+    const to = range ? Number(range[2] ?? range[1]) : Infinity;
+    const filter = get("filter").value;
+    const key = orders[get("sort").value];
+    const visible = report.rows.filter(row =>
+      (!query || (range && row.n >= Math.min(from, to) && row.n <= Math.max(from, to))) &&
+      (filter === "all" || (filter === "updated" ? row.gain > 0 : row.gain === 0))
+    );
+    visible.sort((a, b) => key === "n" ? a.n - b.n : b[key] - a[key] || a.n - b.n);
+    const blocks = document.createDocumentFragment();
+    for (const row of visible) {
+      const line = element("tr");
+      for (const value of [row.n, row.before, row.best]) line.append(element("td", number.format(value)));
+      line.append(element("td", signed(row.gain), row.gain > 0 ? "gain" : "muted"),
+                  element("td", row.gain ? percent.format(row.gain_percent) + "%" : "0%", row.gain > 0 ? "gain" : "muted"),
+                  element("td", row.source === "start" ? "—" : row.source, "muted"));
+      blocks.append(line);
+    }
+    if (!visible.length) {
+      const line = element("tr");
+      const cell = element("td", range || !query ? "該当するサイズがありません" : "Nまたは 256-512 の形式で入力してください", "empty");
+      cell.colSpan = 6;
+      line.append(cell);
+      blocks.append(line);
+    }
+    get("scores").replaceChildren(blocks);
+    set("matches", number.format(visible.length) + " サイズ");
+  }
+
+  function renderOverview() {
+    const ranked = report.rows.filter(row => row.gain > 0).sort((a, b) => b.gain - a.gain || a.n - b.n);
+    const mode = modes[report.mode] ?? report.mode;
+    const phase = phases[report.phase] ?? report.phase;
+    set("status", report.mode === "running" ? mode + " ／ " + phase : mode);
+    set("snapshot", "集計 " + stamp.format(new Date(report.updated_at)) + " JST");
+    set("updated", number.format(ranked.length) + " / " + number.format(report.rows.length));
+    set("total-gain", signed(ranked.reduce((sum, row) => sum + row.gain, 0)) + " 手");
+    set("elapsed", duration(report.elapsed_s));
+    set("remaining", duration(report.remaining_s));
+    get("progress").max = Math.max(1, report.elapsed_s + report.remaining_s);
+    get("progress").value = report.elapsed_s;
+
+    const bars = ranked.slice(0, 6).map(row => {
+      const button = element("button", undefined, "bar");
+      button.type = "button";
+      const track = element("span", undefined, "bar-track");
+      const fill = element("span", undefined, "bar-fill");
+      fill.style.width = 100 * row.gain / ranked[0].gain + "%";
+      track.append(fill);
+      button.append(element("span", "N=" + row.n), track, element("span", signed(row.gain), "gain"));
+      button.addEventListener("click", () => {
+        get("size").value = String(row.n);
+        get("filter").value = "all";
+        renderTable();
+        get("size").focus();
+      });
+      return button;
+    });
+    get("leaders").replaceChildren(...(bars.length ? bars : [element("p", "更新された記録はありません", "muted")]));
+    const recent = report.recent_updates.slice(0, 6).map(update => {
+      const line = element("li");
+      line.append(element("strong", "N=" + update.n),
+                  element("span", number.format(update.before) + " → " + number.format(update.after), "muted"),
+                  element("span", signed(update.after - update.before), "gain event-gain"));
+      return line;
+    });
+    get("events").replaceChildren(...(recent.length ? recent : [element("li", "更新された記録はありません", "muted")]));
+  }
+
+  window.updateRecordDashboard = current => {
+    if (report && current.updated_at <= report.updated_at) return;
+    report = current;
+    renderOverview();
+    renderMethods();
+    renderTable();
+  };
+  get("size").addEventListener("input", renderTable);
+  get("filter").addEventListener("change", renderTable);
+  get("sort").addEventListener("change", renderTable);
+  get("detail-metric").addEventListener("change", renderMethodDetail);
+  window.updateRecordDashboard(JSON.parse(get("initial-report").textContent));
+
+  // A classic script can load the local data file from an ordinary file tab.
+  // The embedded snapshot also works when opening a copy of the HTML alone.
+  function refresh() {
+    const script = document.createElement("script");
+    script.src = "dashboard-data-v2.js?v=" + Date.now();
+    script.onload = script.onerror = () => {
+      script.remove();
+      if (report.mode !== "finished") window.setTimeout(refresh, 10000);
+    };
+    document.head.append(script);
+  }
+  refresh();
+</script>
+</body>
+</html>
