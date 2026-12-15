@@ -10,4 +10,4 @@ __pycache__/
 /chain_seeds.exe
 /work/
 /benchmark/results/
-zip
+*.zip
