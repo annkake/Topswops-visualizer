@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'self'; style-src 'self'; connect-src 'self' https://topswops-records-1fce0836.annkake.workers.dev; base-uri 'none'; object-src 'none'; form-action 'none'">
 <title>Topswops — 反転シミュレータ</title>
 <link rel="stylesheet" href="web/styles.css?v=20261205-search1">
-<script defer src="web/bootstrap.js?v=20261205-search1"></script>
+<script defer src="web/bootstrap.js?v=d1-20261218"></script>
 </head>
 <body>
 <main class="wrap">
@@ -87,6 +87,17 @@
     <button type="button" class="btn" id="searchApply" disabled>候補を適用</button>
   </div>
   <p class="hint" id="searchInfo" role="status">表示中の初期順列から長い手順を探します。</p>
+  <hr class="divider">
+  <section aria-labelledby="sharingTitle">
+    <div class="fieldhead"><h2 id="sharingTitle">共有記録</h2>
+      <button type="button" class="plain" id="refreshShared">再取得</button>
+    </div>
+    <p id="sharedReference"></p>
+    <p class="hint" role="status" id="sharedStatus">共有記録を取得中…</p>
+    <button class="btn primary apply" id="sendShared" type="button" disabled>新記録を送信</button>
+    <div id="sharedChallenge"></div>
+    <p class="hint" id="submissionStatus" role="status"></p>
+  </section>
   <button class="btn" id="cancelCalc" type="button" hidden>計算をキャンセル</button>
   <p class="hint" id="progress" hidden></p>
   <div class="message" id="error" role="alert"></div>
@@ -114,6 +125,9 @@
     </label>
     </div>
   </div>
+  <div class="fieldhead"><p id="cloudState" role="status" class="hint">共有記録を取得中…</p>
+    <button type="button" class="plain" id="refreshChart">再取得</button>
+  </div>
   <div class="records-legend" aria-label="グラフの凡例">
     <span><i class="record-line"></i>登録最高スコア</span>
     <span><i class="quadratic-line"></i>N²（下界オーダー）</span>
@@ -127,7 +141,7 @@
   <div class="records-chart">
     <canvas id="recordsChart" role="img" aria-label="横軸はカード枚数N、縦軸は登録最高スコアと比較曲線N²・φᴺ。オレンジ色が現在表示中のN、黒色がカーソル位置です。"></canvas>
   </div>
-  <div class="record-links"><a href="records.tsv" download>記録を保存</a> · <a href="https://oeis.org/A000375" target="_blank" rel="noopener noreferrer">出典</a></div>
+  <div class="record-links"><a href="records.tsv" download>保存版TSVをダウンロード</a> · <a href="https://oeis.org/A000375" target="_blank" rel="noopener noreferrer">出典</a></div>
 </section>
 <footer class="footer">初期候補には公開解とその派生を使用しています。 <a href="https://azspcs.com/Contest/Cards/FinalReport" target="_blank" rel="noopener noreferrer">AZsPCs Topswops ↗</a> · <a href="https://benchaffin.com/topswops/topswops.html" target="_blank" rel="noopener noreferrer">Ben Chaffin ↗</a></footer>
 <div class="sr" id="status" role="status"></div>

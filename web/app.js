@@ -1,3 +1,4 @@
+import { fetchShared, mergeRecords, publicEnabled, canSend, sendCandidate, getReceipt } from './shared.js?v=d1-20261218';
 import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261205-search1';
 import { loadRecords, assessOptimality, buildRecordSeries, EXACT_MAXIMA } from './records.js?v=20261205-search1';
 import { buildBars, drawChart, drawRecordsChart, nearestRecordN } from './charts.js?v=20261205-search1';
@@ -252,6 +253,7 @@ async function loadDeck(values) {
   $('deckViewport').classList.toggle('compact', compact);
   history = null; chartCache = null; nodes = new Map();
   $('perm').value = initial.join(' ');
+  updateSharedButton();
   $('nInput').value = String(initial.length);
   $('nStat').textContent = format(initial.length);
   $('total').textContent = $('endTick').textContent = '…';
@@ -285,7 +287,7 @@ async function loadDeck(values) {
     status('error', '未判定', '計算を完了できませんでした。');
     console.error(error);
   } finally {
-    if (task === controller) { task = null; calculationControls(false); render(); }
+    if (task === controller) { task = null; calculationControls(false); render(); updateSharedButton(); }
   }
 }
 
@@ -349,8 +351,11 @@ async function refreshRecords() {
   loadStatus.hidden = false;
   loadStatus.textContent = '記録ファイルを読み込み中…';
   try {
-    records = await loadRecords();
+    staticRecords = await loadRecords();
+    records = mergeRecords(staticRecords, cloudRecords ?? []);
+    updateSharedButton();
   } catch (error) {
+    if (cloudRecords) { $('recordLoad').hidden = true; return; }
     const recordsError = error.message;
     loadStatus.textContent = `記録取得エラー：${recordsError} 正しい records.tsv を配置して再取得してください。`;
     retry.hidden = false;
@@ -402,9 +407,113 @@ function installTabs() {
   });
 }
 
+let staticRecords = null, cloudRecords = null, enabled = false, refreshing = false;
+let sending = false, polling = false, pending = null, submitted = '';
+let cloudStatus = '共有記録を取得中…';
+
+function updateSharedButton() {
+  const n = initial.length;
+  const reference = records?.get(n)?.score;
+  const edited = $('perm').value !== initial.join(' ');
+  const ready = canSend(n, history?.length, reference);
+  const same = submitted === initial.join(' ');
+  $('sendShared').disabled = !enabled || sending || edited || same || !ready;
+  $('sendShared').textContent = sending ? '認証・送信中…' : '新記録を送信';
+  $('refreshShared').disabled = refreshing;
+  $('refreshChart').disabled = refreshing;
+  $('cloudState').textContent = cloudStatus;
+  const label = reference === undefined ? '' : 'N=' + n + ' の最高記録 ' + format(reference) + ' 手';
+  let hint = cloudStatus;
+  if (enabled) {
+    if (edited) hint = '編集した順列を適用してください。';
+    else if (n <= EXACT_MAXIMA.length) hint = '投稿対象は N=22〜512 です。';
+    else if (!history) hint = '計算が完了すると投稿可否を判定します。';
+    else if (same) hint = 'この順列は送信済みです。';
+    else if (ready) hint = '最高記録を ' + format(history.length - reference) + ' 手上回りました。';
+    else hint = '最高記録を超えると送信できます。';
+  }
+  $('sharedReference').textContent = label;
+  $('sharedStatus').textContent = hint;
+}
+
+async function refreshCloud() {
+  if (refreshing) return;
+  refreshing = true;
+  updateSharedButton();
+  try {
+    const fresh = await fetchShared();
+    cloudRecords = fresh.records;
+    records = mergeRecords(staticRecords, cloudRecords);
+    recordSeries = buildRecordSeries(records);
+    $('generate').disabled = false;
+    $('recordLoad').hidden = true;
+    renderRecordsOverview();
+    if (history) showOptimality();
+    if (!initial.length) void loadDeck(records.get(Number($('nInput').value))?.deck ?? records.get(50).deck);
+    if (fresh.reset) { submitted = ''; pending = null; $('submissionStatus').textContent = ''; }
+    const stamp = new Date().toLocaleTimeString('ja-JP');
+    try {
+      enabled = await publicEnabled(fresh.dataset);
+      cloudStatus = '共有記録を取得 ' + stamp + (enabled ? ' ・ 投稿受付中' : ' ・ 投稿停止中');
+    } catch {
+      enabled = false;
+      cloudStatus = '記録を取得しましたが、投稿の受付状態を確認できません。';
+    }
+  } catch {
+    enabled = false;
+    cloudStatus = cloudRecords ? '通信エラー。前回取得した記録を表示しています。' :
+      staticRecords ? '共有記録に接続できません。保存版を表示しています。' : '共有記録を取得できません。';
+  } finally { refreshing = false; updateSharedButton(); }
+}
+
+function showReceipt(result) {
+  const states = {
+    pending: '受付済み・検算待ち', running: '検算中', review: '別のPCでの検算待ち',
+    done: '検算完了', deferred: '検算保留（管理者の確認待ち）', rejected: '却下されました',
+  };
+  $('submissionStatus').textContent = 'N=' + result.n + ' ' + states[result.state] +
+    (result.score == null ? '' : '（' + format(result.score) + ' 手）');
+  pending = ['pending', 'running', 'review'].includes(result.state) ? result.id : null;
+  if (!pending) void refreshCloud();
+}
+
+async function pollReceipt() {
+  if (!pending || polling || sending) return;
+  const id = pending;
+  polling = true;
+  try {
+    const result = await getReceipt(id);
+    if (pending === id) showReceipt(result);
+  } catch {
+    if (pending === id) $('submissionStatus').textContent = '検算状況を再確認しています…';
+  } finally { polling = false; }
+}
+
+$('perm').addEventListener('input', updateSharedButton);
+for (const id of ['refreshShared', 'refreshChart']) {
+  $(id).addEventListener('click', () => { void refreshCloud(); void pollReceipt(); });
+}
+$('sendShared').addEventListener('click', async () => {
+  if ($('sendShared').disabled) return;
+  const candidate = initial.slice();
+  sending = true;
+  updateSharedButton();
+  $('submissionStatus').textContent = 'N=' + candidate.length + ' の初期順列を認証して送信します。';
+  try {
+    const result = await sendCandidate(candidate);
+    submitted = candidate.join(' ');
+    showReceipt(result);
+  } catch (error) {
+    $('submissionStatus').textContent = error.message;
+  } finally { sending = false; updateSharedButton(); }
+});
+
 export async function initialize() {
   installTabs();
   $('retryRecords').addEventListener('click', () => void refreshRecords());
   render();
+  void refreshCloud();
   await refreshRecords();
+  setInterval(() => { if (!document.hidden) void refreshCloud(); }, 60000);
+  setInterval(() => { if (!document.hidden) void pollReceipt(); }, 15000);
 }
