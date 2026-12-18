@@ -62,8 +62,8 @@ test('fixed-point counts and checkpoint reconstruction match independent replay'
 });
 
 test('invalid input and abort are rejected', async () => {
-  for (const bad of ['', '1 1', '0 1', '1e0', '<script>', '1'.padEnd(4097)]) assert.throws(() => parsePermutation(bad));
-  assert.deepEqual(parsePermutation('1'.padEnd(4096)), [1]);
+  for (const bad of ['', '1 1', '0 1', '1e0', '<script>', '1'.padEnd(8193)]) assert.throws(() => parsePermutation(bad));
+  assert.deepEqual(parsePermutation('1'.padEnd(8192)), [1]);
   const controller = new AbortController(); controller.abort();
   await assert.rejects(simulate([1], {signal:controller.signal}), {name:'AbortError'});
 });

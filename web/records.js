@@ -1,4 +1,6 @@
-import { MAX_CARDS, validateDeck, isFixedPoint } from './simulation.js?v=20261205-search1';
+import { MAIN_MAX, validateDeck, isFixedPoint } from './simulation.js?v=seminar2';
+
+export { MAIN_MAX };
 
 // Verified exact values through N=21, as reported in the previous release.
 // Sources: https://oeis.org/A000375 and https://benchaffin.com/topswops/topswops.html
@@ -11,15 +13,15 @@ export function parseRecords(text) {
     const fields = line.split('\t');
     if (fields.length !== 3 || !/^\d+$/u.test(fields[0]) || !/^\d+$/u.test(fields[1])) throw new Error('記録ファイルの形式が不正です。');
     const [n, score] = fields.slice(0, 2).map(Number);
-    if (!Number.isSafeInteger(n) || n < 1 || n > MAX_CARDS || !Number.isSafeInteger(score) || score < 0 || table.has(n)) throw new Error('記録のNまたはスコアが不正です。');
+    if (!Number.isSafeInteger(n) || n < 1 || n > MAIN_MAX || !Number.isSafeInteger(score) || score < 0 || table.has(n)) throw new Error('記録のNまたはスコアが不正です。');
     const tokens = fields[2].trim().split(/ +/u);
     if (tokens.some(token => !/^\d+$/u.test(token))) throw new Error('記録の順列が不正です。');
     const deck = validateDeck(tokens.map(Number));
     if (deck.length !== n || (n <= EXACT_MAXIMA.length && score !== EXACT_MAXIMA[n - 1])) throw new Error('記録が確定値またはNと矛盾しています。');
     table.set(n, Object.freeze({ score, deck: Object.freeze(deck) }));
   }
-  if (table.size !== MAX_CARDS) throw new Error('記録ファイルに欠落があります。');
-  for (let n = 2; n <= MAX_CARDS; n++) {
+  if (table.size !== MAIN_MAX) throw new Error('記録ファイルに欠落があります。');
+  for (let n = 2; n <= MAIN_MAX; n++) {
     if (table.get(n).score < table.get(n - 1).score + 1) throw new Error('記録が持ち上げ下界と矛盾しています。');
   }
   return table;
@@ -58,7 +60,7 @@ export function assessOptimality(deck, score, record) {
 }
 
 export function buildRecordSeries(table) {
-  return Object.freeze(Array.from({ length: MAX_CARDS }, (_, index) => {
+  return Object.freeze(Array.from({ length: table.size }, (_, index) => {
     const n = index + 1;
     const record = table.get(n);
     return Object.freeze({ n, score: record.score, exact: n <= EXACT_MAXIMA.length });

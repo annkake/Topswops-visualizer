@@ -8,7 +8,7 @@ const base = parseRecords(readFileSync(new URL('../records.tsv', import.meta.url
 const records = Array.from(base, ([n, r]) => ({ n, score: r.score, permutation: r.deck }));
 
 test('submit only improvements within the supported range', () => {
-  for (const args of [[21, 300, 282], [513, 41, 40], [22, 1, 1], [22, 0, 1], [22, 5, undefined]])
+  for (const args of [[21, 300, 282], [1025, 41, 40], [22, 1, 1], [22, 0, 1], [22, 5, undefined]])
     assert.equal(canSend(...args), false);
   assert.ok(canSend(22, 300, 299));
   assert.ok(canSend(512, 41, 40));

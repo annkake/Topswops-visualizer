@@ -5,12 +5,12 @@ import { SEEDS } from '../web/seeds.js';
 
 test('permutation validation and input length boundary', () => {
   assert.deepEqual(parsePermutation('3, 1、2'), [3, 1, 2]);
-  assert.deepEqual(parsePermutation('1'.padEnd(4096)), [1]);
-  for (const bad of ['', '1 1', '0', '2', '1e0', '<script>', '1'.padEnd(4097)]) {
+  assert.deepEqual(parsePermutation('1'.padEnd(8192)), [1]);
+  for (const bad of ['', '1 1', '0', '2', '1e0', '<script>', '1'.padEnd(8193)]) {
     assert.throws(() => parsePermutation(bad));
   }
-  assert.throws(() => parsePermutation(Array.from({ length: 513 }, (_, i) => i + 1).join(' ')));
-  for (const n of [0, 513, 1.5, NaN]) assert.throws(() => generateDeck(n));
+  assert.throws(() => parsePermutation(Array.from({ length: 1025 }, (_, i) => i + 1).join(' ')));
+  for (const n of [0, 1025, 1.5, NaN]) assert.throws(() => generateDeck(n));
 });
 
 test('all candidate scores and permutations match the rules', async () => {

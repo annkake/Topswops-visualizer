@@ -1,5 +1,5 @@
 // The worker and command-line runner share this search. Deck indices are zero-based.
-import { validateDeck } from './simulation.js?v=20261205-search1';
+import { validateDeck } from './simulation.js?v=seminar2';
 
 function reverse(p, k) {
   for (let i = 0, j = k - 1; i < j; ++i, --j) {

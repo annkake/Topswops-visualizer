@@ -1,9 +1,9 @@
-import { parseRecords, EXACT_MAXIMA } from './records.js?v=20261205-search1';
-import { MAX_CARDS, validateDeck } from './simulation.js?v=20261205-search1';
-import { API, TURNSTILE_SITE_KEY } from './shared-config.js?v=d1-20261218';
-import { challengeToken } from './challenge.js?v=d1-20261218';
+import { parseRecords, EXACT_MAXIMA, MAIN_MAX } from './records.js?v=seminar2';
+import { MAX_CARDS, validateDeck } from './simulation.js?v=seminar2';
+import { API, SEMINAR_API, TURNSTILE_SITE_KEY } from './shared-config.js?v=seminar2';
+import { challengeToken } from './challenge.js?v=seminar2';
 
-async function call(path, data) {
+async function call(path, data, api = API) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
@@ -11,7 +11,7 @@ async function call(path, data) {
     if (data !== undefined) Object.assign(options, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
     });
-    const response = await fetch(API + path, options);
+    const response = await fetch(api + path, options);
     if (response.status === 429) throw new Error('利用上限に達しました。時間をおいて再試行してください。');
     if (response.status === 403) throw new Error('投稿が許可されませんでした。公開ページで再認証してください。');
     if (!response.ok) throw new Error('共有APIの応答エラー（HTTP ' + response.status + '）');
@@ -41,7 +41,7 @@ function checkCursor(cursor) {
 async function fullSnapshot() {
   const { records, cursor, dataset } = await call('/records');
   checkCursor(cursor);
-  if (typeof dataset !== 'string' || !dataset || records.length !== MAX_CARDS)
+  if (typeof dataset !== 'string' || !dataset || records.length !== MAIN_MAX)
     throw new Error('共有記録が不完全です。');
   const reset = !!snapshot && snapshot.dataset !== dataset;
   snapshot = { records: validateRows(records), cursor, dataset };
@@ -100,12 +100,17 @@ function receipt(value) {
 export async function sendCandidate(deck) {
   const permutation = validateDeck(deck.slice());
   if (permutation.length <= EXACT_MAXIMA.length) throw new Error('対象は22枚以上の順列です。');
-  const token = await challengeToken();
-  return receipt(await call('/submit', { permutation, turnstile_token: token }));
+  const seminar = permutation.length > MAIN_MAX;
+  const token = await challengeToken(seminar);
+  return receipt(await call('/submit', { permutation, turnstile_token: token }, seminar ? SEMINAR_API : API));
 }
 
-export async function getReceipt(id) {
-  const result = receipt(await call('/submission?id=' + encodeURIComponent(id)));
-  if (id !== result.id) throw new Error('受付番号が一致しません。');
+export async function getReceipt(id, n = 0) {
+  const result = receipt(await call('/submission?id=' + encodeURIComponent(id), undefined, n > MAIN_MAX ? SEMINAR_API : API));
+  if (id !== result.id || (n && n !== result.n)) throw new Error('受付番号が一致しません。');
   return result;
+}
+
+export function fetchSeminar() {
+  return call('/records', undefined, SEMINAR_API);
 }

@@ -1,7 +1,8 @@
-import { fetchShared, mergeRecords, publicEnabled, canSend, sendCandidate, getReceipt } from './shared.js?v=d1-20261218';
-import { countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=20261205-search1';
-import { loadRecords, assessOptimality, buildRecordSeries, EXACT_MAXIMA } from './records.js?v=20261205-search1';
-import { buildBars, drawChart, drawRecordsChart, nearestRecordN } from './charts.js?v=20261205-search1';
+import { baseline, seminarTable } from './seminar.js?v=seminar2';
+import { fetchSeminar, fetchShared, mergeRecords, publicEnabled, canSend, sendCandidate, getReceipt } from './shared.js?v=seminar2';
+import { MAIN_MAX, countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=seminar2';
+import { loadRecords, assessOptimality, buildRecordSeries, EXACT_MAXIMA } from './records.js?v=seminar2';
+import { buildBars, drawChart, drawRecordsChart, nearestRecordN } from './charts.js?v=seminar2';
 
 const $ = id => document.getElementById(id);
 const format = n => n.toLocaleString('ja-JP');
@@ -28,7 +29,7 @@ function startSearch() {
   }
   if (!history) return;
   try {
-    const worker = new Worker(new URL('./search-worker.mjs', import.meta.url), { type: 'module' });
+    const worker = new Worker(new URL('./search-worker.mjs?v=seminar2', import.meta.url), { type: 'module' });
     searchWorker = worker;
     $('searchStart').textContent = '停止';
     $('searchInfo').textContent = '探索中…';
@@ -48,6 +49,7 @@ function startSearch() {
     const deck = searchBest ?? initial;
     const smaller = [];
     for (let d = 1; d <= (deck.length <= 72 ? 5 : 3); ++d) {
+      if (deck.length > MAIN_MAX && deck.length - d <= MAIN_MAX) break;
       const row = records?.get(deck.length - d);
       if (row) smaller.push(row.deck);
     }
@@ -78,7 +80,7 @@ function recordFocusN() {
   if (recordsHoverN) return recordsHoverN;
   if (initial.length) return initial.length;
   const value = Number($('nInput').value);
-  return Number.isInteger(value) && value >= 1 && value <= 512 ? value : null;
+  return Number.isInteger(value) && value >= 1 && value <= 1024 ? value : null;
 }
 
 function renderRecordSummary() {
@@ -352,7 +354,7 @@ async function refreshRecords() {
   loadStatus.textContent = '記録ファイルを読み込み中…';
   try {
     staticRecords = await loadRecords();
-    records = mergeRecords(staticRecords, cloudRecords ?? []);
+    records = allRecords();
     updateSharedButton();
   } catch (error) {
     if (cloudRecords) { $('recordLoad').hidden = true; return; }
@@ -411,46 +413,74 @@ let staticRecords = null, cloudRecords = null, enabled = false, refreshing = fal
 let sending = false, polling = false, pending = null, submitted = '';
 let cloudStatus = '共有記録を取得中…';
 
+let seminar = baseline, seminarEnabled = false, pendingN = 0;
+let seminarStatus = 'ゼミ記録を取得中…';
+function allRecords() {
+  return mergeRecords(mergeRecords(staticRecords, cloudRecords ?? []), seminar);
+}
+async function refreshSeminar() {
+  try {
+    const data = await fetchSeminar();
+    seminar = seminarTable(data);
+    seminarEnabled = data.public_submissions === true;
+    seminarStatus = !seminarEnabled ? 'ゼミ投稿停止中' :
+      data.verifier_recent ? 'ゼミ投稿受付中・検算PC応答あり' : 'ゼミ投稿受付中・検算PCの応答待ち';
+    if (records) {
+      records = allRecords();
+      recordSeries = buildRecordSeries(records);
+      renderRecordsOverview();
+      if (history) showOptimality();
+    }
+  } catch {
+    seminarEnabled = false;
+    seminarStatus = seminar === baseline ? 'ゼミ用APIに接続できません。初期解を表示中。' : 'ゼミ記録は前回取得分です。';
+  }
+  updateSharedButton();
+}
+
 function updateSharedButton() {
   const n = initial.length;
   const reference = records?.get(n)?.score;
   const edited = $('perm').value !== initial.join(' ');
   const ready = canSend(n, history?.length, reference);
   const same = submitted === initial.join(' ');
-  $('sendShared').disabled = !enabled || sending || edited || same || !ready;
+  const active = n > 512 ? seminarEnabled : enabled;
+  $('sendShared').disabled = !active || sending || edited || same || !ready;
   $('sendShared').textContent = sending ? '認証・送信中…' : '新記録を送信';
+  $('checkSeminar').disabled = sending || !seminarEnabled;
   $('refreshShared').disabled = refreshing;
   $('refreshChart').disabled = refreshing;
-  $('cloudState').textContent = cloudStatus;
+  $('cloudState').textContent = cloudStatus + ' ／ ' + seminarStatus;
   const label = reference === undefined ? '' : 'N=' + n + ' の最高記録 ' + format(reference) + ' 手';
-  let hint = cloudStatus;
-  if (enabled) {
+  let hint = n > 512 ? seminarStatus : cloudStatus;
+  if (active) {
     if (edited) hint = '編集した順列を適用してください。';
-    else if (n <= EXACT_MAXIMA.length) hint = '投稿対象は N=22〜512 です。';
+    else if (n <= EXACT_MAXIMA.length) hint = '投稿対象は N=22〜1024 です。';
     else if (!history) hint = '計算が完了すると投稿可否を判定します。';
     else if (same) hint = 'この順列は送信済みです。';
     else if (ready) hint = '最高記録を ' + format(history.length - reference) + ' 手上回りました。';
     else hint = '最高記録を超えると送信できます。';
   }
   $('sharedReference').textContent = label;
-  $('sharedStatus').textContent = hint;
+  $('sharedStatus').textContent = active && n > 512 ? seminarStatus + '。' + hint : hint;
 }
 
 async function refreshCloud() {
   if (refreshing) return;
   refreshing = true;
+  const extra = refreshSeminar();
   updateSharedButton();
   try {
     const fresh = await fetchShared();
     cloudRecords = fresh.records;
-    records = mergeRecords(staticRecords, cloudRecords);
+    records = allRecords();
     recordSeries = buildRecordSeries(records);
     $('generate').disabled = false;
     $('recordLoad').hidden = true;
     renderRecordsOverview();
     if (history) showOptimality();
     if (!initial.length) void loadDeck(records.get(Number($('nInput').value))?.deck ?? records.get(50).deck);
-    if (fresh.reset) { submitted = ''; pending = null; $('submissionStatus').textContent = ''; }
+    if (fresh.reset && pendingN <= 512) { submitted = ''; pending = null; $('submissionStatus').textContent = ''; }
     const stamp = new Date().toLocaleTimeString('ja-JP');
     try {
       enabled = await publicEnabled(fresh.dataset);
@@ -463,7 +493,7 @@ async function refreshCloud() {
     enabled = false;
     cloudStatus = cloudRecords ? '通信エラー。前回取得した記録を表示しています。' :
       staticRecords ? '共有記録に接続できません。保存版を表示しています。' : '共有記録を取得できません。';
-  } finally { refreshing = false; updateSharedButton(); }
+  } finally { await extra; refreshing = false; updateSharedButton(); }
 }
 
 function showReceipt(result) {
@@ -473,6 +503,7 @@ function showReceipt(result) {
   };
   $('submissionStatus').textContent = 'N=' + result.n + ' ' + states[result.state] +
     (result.score == null ? '' : '（' + format(result.score) + ' 手）');
+  pendingN = result.n;
   pending = ['pending', 'running', 'review'].includes(result.state) ? result.id : null;
   if (!pending) void refreshCloud();
 }
@@ -482,7 +513,7 @@ async function pollReceipt() {
   const id = pending;
   polling = true;
   try {
-    const result = await getReceipt(id);
+    const result = await getReceipt(id, pendingN);
     if (pending === id) showReceipt(result);
   } catch {
     if (pending === id) $('submissionStatus').textContent = '検算状況を再確認しています…';
@@ -493,6 +524,15 @@ $('perm').addEventListener('input', updateSharedButton);
 for (const id of ['refreshShared', 'refreshChart']) {
   $(id).addEventListener('click', () => { void refreshCloud(); void pollReceipt(); });
 }
+$('checkSeminar').addEventListener('click', async () => {
+  if ($('checkSeminar').disabled || $('checkSeminar').hidden) return;
+  sending = true;
+  updateSharedButton();
+  $('submissionStatus').textContent = '同点の初期解で検算を確認中…';
+  try { showReceipt(await sendCandidate(baseline.get(513).deck)); }
+  catch (error) { $('submissionStatus').textContent = error.message; }
+  finally { sending = false; updateSharedButton(); }
+});
 $('sendShared').addEventListener('click', async () => {
   if ($('sendShared').disabled) return;
   const candidate = initial.slice();
@@ -510,6 +550,10 @@ $('sendShared').addEventListener('click', async () => {
 
 export async function initialize() {
   installTabs();
+  const params = new URLSearchParams(globalThis.location?.search);
+  const requested = Number(params.get('n'));
+  $('checkSeminar').hidden = params.get('check') !== '1';
+  if (Number.isInteger(requested) && requested >= 1 && requested <= 1024) $('nInput').value = String(requested);
   $('retryRecords').addEventListener('click', () => void refreshRecords());
   render();
   void refreshCloud();

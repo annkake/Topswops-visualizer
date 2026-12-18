@@ -1,7 +1,8 @@
 import { SEEDS } from './seeds.js';
 
-export const MAX_CARDS = 512;
-export const MAX_INPUT_LENGTH = 4096;
+export const MAIN_MAX = 512;
+export const MAX_CARDS = 1024;
+export const MAX_INPUT_LENGTH = 8192;
 const STRIDE = 256;
 const CHUNK_SIZE = 16384;
 
@@ -15,12 +16,12 @@ export function countFixedPoints(deck) {
 export function validateDeck(deck) {
   const n = deck.length;
   if (!n || n > MAX_CARDS || deck.some(v => !Number.isInteger(v) || v < 1 || v > n) || new Set(deck).size !== n) {
-    throw new Error('1〜枚数の各整数を1回ずつ入力してください（1〜512枚）。');
+    throw new Error('1〜枚数の各整数を1回ずつ入力してください（1〜1024枚）。');
   }
   return deck;
 }
 export function parsePermutation(input) {
-  if (input.length > MAX_INPUT_LENGTH) throw new Error('入力は4,096文字以内にしてください。');
+  if (input.length > MAX_INPUT_LENGTH) throw new Error('入力は8,192文字以内にしてください。');
   const tokens = input.trim().split(/[\s,、，]+/u);
   if (tokens.some(token => !/^\d+$/u.test(token))) throw new Error('整数を空白またはカンマで区切ってください。');
   return validateDeck(tokens.map(Number));
@@ -29,7 +30,7 @@ export function parsePermutation(input) {
 /** Select the bundled seed with the highest score after lifting to n cards. */
 function bestSeedForSize(n) {
   if (!Number.isInteger(n) || n < 1 || n > MAX_CARDS) {
-    throw new Error('カード枚数は1〜512の整数を指定してください。');
+    throw new Error('カード枚数は1〜1024の整数を指定してください。');
   }
   let best = SEEDS[0];
   for (const seed of SEEDS) {
@@ -42,12 +43,14 @@ function bestSeedForSize(n) {
 
 /** Achievable score, not a claim about the global record. */
 export function bundledReferenceScore(n) {
+  if (Number.isInteger(n) && n > MAIN_MAX && n <= MAX_CARDS) return 0;
   const seed = bestSeedForSize(n);
   return seed.score + n - seed.deck.length;
 }
 
-/** Lift a bundled seed by appending and reversing one card at a time. */
+/** Use identity for seminar sizes and lift a bundled seed for the main table. */
 export function generateDeck(n) {
+  if (Number.isInteger(n) && n > MAIN_MAX && n <= MAX_CARDS) return Array.from({ length: n }, (_, i) => i + 1);
   const deck = bestSeedForSize(n).deck.slice();
   for (let k = deck.length + 1; k <= n; k++) {
     deck.push(k);

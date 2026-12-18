@@ -1,5 +1,5 @@
-import { Optimizer } from './optimizer.mjs';
-import { EXACT_MAXIMA } from './records.js?v=20261205-search1';
+import { Optimizer } from './optimizer.mjs?v=seminar2';
+import { EXACT_MAXIMA } from './records.js?v=seminar2';
 
 self.onmessage = ({ data }) => {
   const search = new Optimizer(data.deck, data.seed, data.smaller);

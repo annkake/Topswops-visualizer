@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'self'; style-src 'self'; connect-src 'self' https://topswops-records-1fce0836.annkake.workers.dev; base-uri 'none'; object-src 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'self'; style-src 'self'; connect-src 'self' https://topswops-records-1fce0836.annkake.workers.dev https://topswops-seminar-fd39e114.annkake.workers.dev; base-uri 'none'; object-src 'none'; form-action 'none'">
 <title>Topswops — 反転シミュレータ</title>
-<link rel="stylesheet" href="web/styles.css?v=20261205-search1">
-<script defer src="web/bootstrap.js?v=d1-20261218"></script>
+<link rel="stylesheet" href="web/styles.css?v=seminar2">
+<script defer src="web/bootstrap.js?v=seminar2"></script>
 </head>
 <body>
 <main class="wrap">
@@ -68,15 +68,16 @@
 <aside class="panel">
   <h2>初期順列</h2>
   <form id="genForm">
+    <p class="hint"><a href="?n=513">ゼミ用 N=513〜1024</a> は恒等順列（1, 2, …, N）の0手から開始し、各 N の記録を独立に集計します。</p>
     <label class="fieldlabel" for="nInput">カード枚数 N</label>
-    <div class="inputs"><input class="count" id="nInput" type="number" min="1" max="512" step="1" required value="50"><button id="generate" class="btn primary" type="submit" disabled>生成</button></div>
+    <div class="inputs"><input class="count" id="nInput" type="number" min="1" max="1024" step="1" required value="50"><button id="generate" class="btn primary" type="submit" disabled>生成</button></div>
     
   </form>
   <hr class="divider">
   <form id="manualForm">
     <div class="fieldhead"><label for="perm">順列を編集</label><button class="plain" type="button" id="copy">初期列をコピー</button></div>
-    <textarea id="perm" rows="5" maxlength="4096" spellcheck="false" aria-describedby="permHint"></textarea>
-    <p class="hint" id="permHint">空白・カンマ区切り（1〜512枚）</p>
+    <textarea id="perm" rows="5" maxlength="8192" spellcheck="false" aria-describedby="permHint"></textarea>
+    <p class="hint" id="permHint">空白・カンマ区切り（1〜1024枚）</p>
     <button class="btn apply" type="submit">順列を適用</button>
     <button type="button" class="plain sample" id="demo">サンプル</button>
   </form>
@@ -95,6 +96,7 @@
     <p id="sharedReference"></p>
     <p class="hint" role="status" id="sharedStatus">共有記録を取得中…</p>
     <button class="btn primary apply" id="sendShared" type="button" disabled>新記録を送信</button>
+    <button type="button" class="plain" id="checkSeminar" hidden disabled>検算テスト（N=513の初期解を送信）</button>
     <div id="sharedChallenge"></div>
     <p class="hint" id="submissionStatus" role="status"></p>
   </section>

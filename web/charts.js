@@ -211,7 +211,7 @@ export function drawRecordsChart(canvas, series, options = {}) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#586863';
-  for (const n of (width < 420 ? [1, 256, 512] : [1, 64, 128, 256, 384, 512])) {
+  for (const n of (width < 420 ? [1, series.length / 2, series.length] : [1, ...[1,2,3,4].map(i => i * series.length / 4)])) {
     const x = xAt(n);
     ctx.beginPath();
     ctx.moveTo(x, height - margin.bottom);
