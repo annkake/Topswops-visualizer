@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'self'; style-src 'self'; connect-src 'self' https://topswops-records-1fce0836.annkake.workers.dev https://topswops-seminar-fd39e114.annkake.workers.dev; base-uri 'none'; object-src 'none'; form-action 'none'">
 <title>Topswops — 反転シミュレータ</title>
-<link rel="stylesheet" href="web/styles.css?v=seminar2">
-<script defer src="web/bootstrap.js?v=seminar2"></script>
+<link rel="stylesheet" href="web/styles.css?v=records3">
+<script defer src="web/bootstrap.js?v=records3"></script>
 </head>
 <body>
 <main class="wrap">
@@ -112,6 +112,12 @@
       <h2 id="recordsTitle">各Nの登録最高スコア</h2>
     </div>
     <div class="records-controls">
+    <label class="scale-control" for="recordsMetric"><span>表示</span>
+      <select id="recordsMetric">
+        <option value="score">最高スコア</option>
+        <option value="ratio">最高スコア ÷ N²</option>
+      </select>
+    </label>
     <label class="scale-control" for="recordsScale">
       <span>縦軸</span>
       <select id="recordsScale" aria-label="記録グラフの縦軸">
@@ -119,7 +125,7 @@
         <option value="linear">線形</option>
       </select>
     </label>
-    <label class="scale-control" for="recordsExtent"><span>表示範囲</span>
+    <label class="scale-control" for="recordsExtent"><span>縦軸の範囲</span>
       <select id="recordsExtent">
         <option value="focus" selected>記録付近</option>
         <option value="full">全曲線</option>
@@ -127,22 +133,41 @@
     </label>
     </div>
   </div>
+  <form id="recordsRange" aria-label="横軸の表示範囲" novalidate>
+    <div class="range-fields">
+      <span>N</span>
+      <input id="recordsFrom" type="number" inputmode="numeric" min="1" max="1024" step="1" value="1"
+             required aria-label="開始N" aria-describedby="rangeError">
+      <span>〜</span>
+      <input id="recordsTo" type="number" inputmode="numeric" min="1" max="1024" step="1" value="1024"
+             required aria-label="終了N" aria-describedby="rangeError">
+      <button type="submit">適用</button>
+    </div>
+    <div class="range-presets">
+      <button type="button" id="rangeAll">全範囲</button>
+      <button type="button" id="rangeMain">1〜512</button>
+      <button type="button" id="rangeSeminar">ゼミ 513〜1024</button>
+    </div>
+  </form>
+  <p class="message" id="rangeError" role="alert" hidden></p>
   <div class="fieldhead"><p id="cloudState" role="status" class="hint">共有記録を取得中…</p>
     <button type="button" class="plain" id="refreshChart">再取得</button>
   </div>
   <div class="records-legend" aria-label="グラフの凡例">
-    <span><i class="record-line"></i>登録最高スコア</span>
-    <span><i class="quadratic-line"></i>N²（下界オーダー）</span>
-    <span><i class="exponential-line"></i>φᴺ（上界オーダー）</span>
+    <span><i class="record-line"></i><b id="scoreLegend">登録最高スコア</b></span>
+    <span><i class="quadratic-line"></i><b id="squareLegend">N²（下界オーダー）</b></span>
+    <span><i class="exponential-line"></i><b id="phiLegend">φᴺ（上界オーダー）</b></span>
   </div>
   <p id="recordsChartError" class="message" role="alert" hidden></p>
   <div class="records-summary" aria-label="選択中の記録">
     <strong id="recordsFocusN">N = —</strong>
     <strong id="recordsFocusScore">—</strong>
+    <span id="recordsRatio" hidden></span>
   </div>
   <div class="records-chart">
     <canvas id="recordsChart" role="img" aria-label="横軸はカード枚数N、縦軸は登録最高スコアと比較曲線N²・φᴺ。オレンジ色が現在表示中のN、黒色がカーソル位置です。"></canvas>
   </div>
+  <p id="rangeReadout" role="status" class="hint"></p>
   <div class="record-links"><a href="records.tsv" download>保存版TSVをダウンロード</a> · <a href="https://oeis.org/A000375" target="_blank" rel="noopener noreferrer">出典</a></div>
 </section>
 <footer class="footer">初期候補には公開解とその派生を使用しています。 <a href="https://azspcs.com/Contest/Cards/FinalReport" target="_blank" rel="noopener noreferrer">AZsPCs Topswops ↗</a> · <a href="https://benchaffin.com/topswops/topswops.html" target="_blank" rel="noopener noreferrer">Ben Chaffin ↗</a></footer>

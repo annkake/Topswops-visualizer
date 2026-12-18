@@ -69,49 +69,83 @@ function setupCanvas(canvas) {
   return { ctx, width, height };
 }
 
-const RECORD_MARGIN = { left: 106, right: 24, top: 22, bottom: 40 };
 export const PHI = (1 + Math.sqrt(5)) / 2;
 
-/** Asymptotic comparison curves, not exact pointwise bounds. */
-export function referenceScores(n) {
-  return { quadratic: n * n, exponential: PHI ** n };
+export function validRange(left, right, max) {
+  return Number.isInteger(left) && Number.isInteger(right) && 1 <= left && left <= right && right <= max;
 }
 
-export function recordAxisMaximum(series, full = false) {
-  return series.reduce((max, { n, score }) => {
-    const { quadratic, exponential } = referenceScores(n);
-    return Math.max(max, score, quadratic, full ? exponential : 0);
+export function ratioLabel(value) {
+  return value.toLocaleString('ja-JP', { maximumSignificantDigits: 8 });
+}
+
+/** Asymptotic comparison curves, not exact pointwise bounds. */
+export function referenceScores(n, normalized = false) {
+  const divisor = normalized ? n * n : 1;
+  return { quadratic: n * n / divisor, exponential: PHI ** n / divisor };
+}
+
+export function plotRecord({ n, score, exact }, normalized) {
+  const value = normalized ? score / (n * n) : score;
+  return { n, value, exact, ...referenceScores(n, normalized) };
+}
+
+export function recordAxisMaximum(series, full = false, normalized = false) {
+  return series.reduce((max, point) => {
+    const { value, quadratic, exponential } = plotRecord(point, normalized);
+    return Math.max(max, value, quadratic, full ? exponential : 0);
   }, 1);
 }
 
-function axisLabel(value) {
-  return value >= 1e7 ? value.toExponential(1) : Math.round(value).toLocaleString('ja-JP');
+export function recordTicks(max, logarithmic, min = 0) {
+  // Equal screen spacing also works for a narrow range and tiny positive ratios.
+  const a = logarithmic ? Math.log1p(min) : min;
+  const b = logarithmic ? Math.log1p(max) : max;
+  return Array.from({ length: 5 }, (_, i) => {
+    if (i === 0) return min;
+    if (i === 4) return max;
+    const t = a + (b - a) * i / 4;
+    return logarithmic ? Math.expm1(t) : t;
+  });
 }
 
-export function recordTicks(max, logarithmic) {
-  if (!logarithmic) return Array.from({ length: 5 }, (_, i) => max * i / 4);
-  const topPower = Math.floor(Math.log10(max + 1));
-  const stride = Math.max(1, Math.ceil(topPower / 5));
-  const ticks = [0];
-  for (let power = stride; power <= topPower; power += stride) {
-    const value = 10 ** power - 1;
-    if (Math.log10(value + 1) / Math.log10(max + 1) < 0.90) ticks.push(value);
+function axisLabel(value, step) {
+  if (value === 0) return '0';
+  if (value >= 1e7 || value < 0.0001) {
+    return value.toExponential(Math.min(8, Math.max(1, Math.ceil(Math.log10(value / step)) + 1)));
   }
-  ticks.push(max);
-  return ticks;
+  const decimals = Math.min(10, Math.max(0, 1 - Math.floor(Math.log10(step))));
+  return value.toLocaleString('ja-JP', { maximumFractionDigits: decimals });
+}
+
+function recordFrame(width) {
+  const left = width < 480 ? 78 : 106;
+  const right = width < 480 ? 21 : 24;
+  return { left, right, top: 22, bottom: 40, plotWidth: Math.max(1, width - left - right) };
 }
 
 export function nearestRecordN(series, clientX, canvas) {
   if (!series?.length) return null;
   const rect = canvas.getBoundingClientRect();
-  const width = Math.round(rect.width), height = Math.round(rect.height);
-  if (!width || !height) return null;
-  const margin = RECORD_MARGIN;
-  const plotWidth = Math.max(1, width - margin.left - margin.right);
-  const x = Math.max(margin.left, Math.min(width - margin.right, clientX - rect.left));
-  const ratio = (x - margin.left) / plotWidth;
-  const n = 1 + Math.round(ratio * (series.length - 1));
-  return Math.max(1, Math.min(series.length, n));
+  if (!rect.width || !rect.height) return null;
+  const { left, plotWidth } = recordFrame(Math.round(rect.width));
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left - left) / plotWidth));
+  return series[Math.round(ratio * (series.length - 1))].n;
+}
+
+export function recordDomain(points, { full, zoom, normalized }) {
+  // In a zoomed window the record itself determines the scale. Otherwise N²
+  // would compress the seminar's first few improvements into a single pixel.
+  let low = Infinity, high = 0;
+  for (const p of points) {
+    low = Math.min(low, p.value);
+    high = Math.max(high, p.value, zoom && !full ? 0 : p.quadratic, full ? p.exponential : 0);
+  }
+  if (!zoom || full) return [0, high];
+  if (high === 0) return [0, 1];
+  const pad = (high - low || high) * 0.08;
+  return normalized ? [Math.max(0, low - pad), high + pad]
+    : [Math.max(0, Math.floor(low - pad)), Math.ceil(high + pad)];
 }
 
 export function drawRecordsChart(canvas, series, options = {}) {
@@ -119,107 +153,113 @@ export function drawRecordsChart(canvas, series, options = {}) {
   if (!surface || !series?.length) return null;
   const { ctx, width, height } = surface;
   const scaleMode = options.scaleMode === 'linear' ? 'linear' : 'log';
-  const selectedN = options.selectedN ?? null;
-  const focusN = options.focusN ?? selectedN;
-  const margin = RECORD_MARGIN;
-  const plotWidth = Math.max(1, width - margin.left - margin.right);
-  const plotHeight = Math.max(1, height - margin.top - margin.bottom);
-  const maxScore = recordAxisMaximum(series, options.full === true);
-  const xAt = n => margin.left + (series.length === 1 ? 0 : (n - 1) / (series.length - 1) * plotWidth);
-  const yRatio = score => {
-    if (!maxScore) return 0;
-    if (scaleMode === 'linear') return score / maxScore;
-    return Math.log10(score + 1) / Math.log10(maxScore + 1);
-  };
-  const yAt = score => margin.top + (1 - yRatio(score)) * plotHeight;
+  const { selectedN, focusN = selectedN, normalized = false } = options;
+  const { left, right, top, bottom, plotWidth } = recordFrame(width);
+  const plotHeight = Math.max(1, height - top - bottom);
+  const points = series.map(point => plotRecord(point, normalized));
+  const [minScore, maxScore] = recordDomain(points, options);
+  const first = points[0].n, last = points.at(-1).n;
+  const xAt = n => left + (last === first ? 0.5 : (n - first) / (last - first)) * plotWidth;
+  const log = scaleMode === 'log';
+  const transform = log ? Math.log1p : x => x;
+  const minY = transform(minScore), span = transform(maxScore) - minY;
+  const yAt = score => top + (1 - (transform(score) - minY) / span) * plotHeight;
 
   ctx.strokeStyle = '#d6dcd2';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(margin.left, margin.top);
-  ctx.lineTo(margin.left, height - margin.bottom);
-  ctx.lineTo(width - margin.right, height - margin.bottom);
+  ctx.moveTo(left, top);
+  ctx.lineTo(left, height - bottom);
+  ctx.lineTo(width - right, height - bottom);
   ctx.stroke();
 
-  ctx.fillStyle = '#586863';
-  ctx.font = '15px system-ui, sans-serif';
+  ctx.font = (width < 480 ? '12px' : '15px') + ' system-ui, sans-serif';
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
-  const ticks = recordTicks(maxScore, scaleMode === 'log');
-  for (const value of ticks) {
+  const ticks = recordTicks(maxScore, log, minScore);
+  for (const [i, value] of ticks.entries()) {
+    const step = i === 0 ? ticks[1] - value : value - ticks[i - 1];
     const y = yAt(value);
-    ctx.strokeStyle = '#ebeee7';
+    ctx.strokeStyle = '#e3e9e1';
     ctx.beginPath();
-    ctx.moveTo(margin.left, y);
-    ctx.lineTo(width - margin.right, y);
+    ctx.moveTo(left, y);
+    ctx.lineTo(width - right, y);
     ctx.stroke();
     ctx.fillStyle = '#586863';
-    ctx.fillText(axisLabel(value), margin.left - 6, y);
+    ctx.fillText(axisLabel(value, step), left - 7, y, left - 8);
   }
 
-  const exactCount = series.filter(point => point.exact).length;
-  if (exactCount > 0) {
-    const left = xAt(1), right = xAt(exactCount);
+  const exact = points.filter(p => p.exact);
+  if (exact.length) {
+    const x = first === last ? left : xAt(exact[0].n);
     ctx.fillStyle = 'rgba(120, 156, 132, 0.10)';
-    ctx.fillRect(left, margin.top, Math.max(1, right - left), plotHeight);
+    ctx.fillRect(x, top, first === last ? plotWidth : Math.max(1, xAt(exact.at(-1).n) - x), plotHeight);
   }
 
-  // Clip the reference curves to the chosen plotting region. In record-focus
-  // mode the exponential curve quickly exits the plot; do not flatten it.
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(margin.left, margin.top, plotWidth, plotHeight);
-  ctx.clip();
-  function drawSeries(getScore, color, dash) {
+  function dot(point, value, radius, fill, stroke) {
+    if (value < minScore || value > maxScore) return;
+    ctx.beginPath();
+    ctx.arc(xAt(point.n), yAt(value), radius, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  function drawSeries(key, color, dash) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top - 1.5, plotWidth, plotHeight + 3);
+    ctx.clip();
     ctx.strokeStyle = color;
     ctx.lineWidth = 2.6;
     ctx.setLineDash(dash);
     ctx.beginPath();
-    for (let i = 0; i < series.length; i++) {
-      const point = series[i];
-      const value = getScore(point);
-      // Stop beyond the top boundary; avoid enormous canvas coordinates.
-      const y = yAt(Math.min(value, maxScore * 2));
-      if (i === 0) ctx.moveTo(xAt(point.n), y);
-      else ctx.lineTo(xAt(point.n), y);
-      if (value > maxScore) break;
+    // Clip segments in axis space before passing coordinates to canvas.
+    // In particular φ^N/N² can leave the plot and then enter it again.
+    for (let i = 1; i < points.length; ++i) {
+      const p = points[i - 1], q = points[i];
+      const a = p[key], b = q[key];
+      if (Math.min(a, b) > maxScore || Math.max(a, b) < minScore) continue;
+      const x0 = xAt(p.n), x1 = xAt(q.n);
+      const y0 = yAt(a), y1 = yAt(b);
+      const clip = y => Math.min(top + plotHeight, Math.max(top, y));
+      const edge = (x, y) => clip(y) === y ? x : x0 + (clip(y) - y0) / (y1 - y0) * (x1 - x0);
+      if (i === 1 || a < minScore || a > maxScore) ctx.moveTo(edge(x0, y0), clip(y0));
+      ctx.lineTo(edge(x1, y1), clip(y1));
     }
     ctx.stroke();
+    ctx.restore();
+    if (points.length === 1) dot(points[0], points[0][key], 3, color);
+    else if (key === 'value' && plotWidth / (points.length - 1) >= 12) {
+      for (const p of points) dot(p, p.value, 2.8, color);
+    }
   }
-  const recordScore = point => point.score;
-  drawSeries(point => referenceScores(point.n).quadratic, '#25815e', [6, 4]);
-  drawSeries(point => referenceScores(point.n).exponential, '#a05b26', [3, 4]);
-  drawSeries(recordScore, '#3977c3', []);
-  ctx.restore();
-
-  const drawMarker = (n, radius, fillStyle, strokeStyle) => {
-    if (!n || n < 1 || n > series.length) return;
-    const point = series[n - 1];
-    const x = xAt(point.n), y = yAt(point.score);
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.fillStyle = fillStyle;
-    ctx.fill();
-    ctx.strokeStyle = strokeStyle;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  };
-
-  if (selectedN) drawMarker(selectedN, 4.5, '#ff975b', '#8e3c16');
-  if (focusN && focusN !== selectedN) drawMarker(focusN, 4, '#182e29', '#fffefa');
+  drawSeries('quadratic', '#25815e', [6, 4]);
+  drawSeries('exponential', '#a05b26', [3, 4]);
+  drawSeries('value', '#3977c3', []);
+  const selected = points.find(p => p.n === selectedN);
+  const focused = points.find(p => p.n === focusN);
+  if (selected) dot(selected, selected.value, 4.5, '#ff975b', '#8e3c16');
+  if (focused && focused !== selected) dot(focused, focused.value, 4, '#182e29', '#fffefa');
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#586863';
-  for (const n of (width < 420 ? [1, series.length / 2, series.length] : [1, ...[1,2,3,4].map(i => i * series.length / 4)])) {
+  const intervals = Math.min(last - first, Math.max(1, Math.min(6, Math.floor(plotWidth / 56))));
+  for (let i = 0; i <= intervals; ++i) {
+    const n = intervals ? first + Math.round(i * (last - first) / intervals) : first;
     const x = xAt(n);
     ctx.beginPath();
-    ctx.moveTo(x, height - margin.bottom);
-    ctx.lineTo(x, height - margin.bottom + 4);
+    ctx.moveTo(x, height - bottom);
+    ctx.lineTo(x, height - bottom + 4);
     ctx.strokeStyle = '#d6dcd2';
+    ctx.lineWidth = 1;
     ctx.stroke();
-    ctx.fillText(String(n), x, height - margin.bottom + 6);
+    ctx.fillText(String(n), x, height - bottom + 6);
   }
-
-  return { maxScore, scaleMode };
+  return { minScore, maxScore, scaleMode };
 }

@@ -1,8 +1,8 @@
 import { baseline, seminarTable } from './seminar.js?v=seminar2';
 import { fetchSeminar, fetchShared, mergeRecords, publicEnabled, canSend, sendCandidate, getReceipt } from './shared.js?v=seminar2';
-import { MAIN_MAX, countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=seminar2';
+import { MAX_CARDS, MAIN_MAX, countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=seminar2';
 import { loadRecords, assessOptimality, buildRecordSeries, EXACT_MAXIMA } from './records.js?v=seminar2';
-import { buildBars, drawChart, drawRecordsChart, nearestRecordN } from './charts.js?v=seminar2';
+import { buildBars, drawChart, drawRecordsChart, nearestRecordN, validRange, ratioLabel } from './charts.js?v=records3';
 
 const $ = id => document.getElementById(id);
 const format = n => n.toLocaleString('ja-JP');
@@ -76,27 +76,66 @@ function recordsScaleMode() {
   return $('recordsScale').value === 'linear' ? 'linear' : 'log';
 }
 
+let rangeStart = 1, rangeEnd = MAX_CARDS;
+const visibleRecords = () => recordSeries?.slice(rangeStart - 1, rangeEnd);
+const normalized = () => $('recordsMetric').value === 'ratio';
+
+function setRange(left, right) {
+  const error = $('rangeError');
+  error.hidden = validRange(left, right, MAX_CARDS);
+  if (!error.hidden) {
+    error.textContent = left > right
+      ? '開始Nは終了N以下にしてください。'
+      : `1〜${MAX_CARDS}の整数を入力してください。`;
+    return;
+  }
+  rangeStart = left;
+  rangeEnd = right;
+  $('recordsFrom').value = left;
+  $('recordsTo').value = right;
+  recordsHoverN = null;
+  renderRecordsOverview();
+}
+
 function recordFocusN() {
-  if (recordsHoverN) return recordsHoverN;
-  if (initial.length) return initial.length;
-  const value = Number($('nInput').value);
-  return Number.isInteger(value) && value >= 1 && value <= 1024 ? value : null;
+  const n = recordsHoverN ?? (initial.length || Number($('nInput').value));
+  return Number.isInteger(n) && n >= rangeStart && n <= rangeEnd ? n : rangeStart;
 }
 
 function renderRecordSummary() {
   const n = recordFocusN();
-  const record = n ? records?.get(n) : null;
+  const record = records?.get(n);
   $('recordsFocusN').textContent = record ? `N = ${n}` : 'N = —';
   $('recordsFocusScore').textContent = record ? `${format(record.score)} 手` : '—';
+  $('recordsRatio').hidden = !record || !normalized();
+  if (record && normalized()) $('recordsRatio').textContent = `スコア ÷ N² = ${ratioLabel(record.score / (n * n))}`;
+}
+
+function updateChartLabels() {
+  const ratio = normalized();
+  const range = rangeStart === rangeEnd ? String(rangeStart) : `${rangeStart}〜${rangeEnd}`;
+  const score = ratio ? '登録最高スコア ÷ N²' : '登録最高スコア';
+  $('scoreLegend').textContent = score;
+  $('squareLegend').textContent = ratio ? '1（N² ÷ N²）' : 'N²（下界オーダー）';
+  $('phiLegend').textContent = ratio ? 'φᴺ ÷ N²' : 'φᴺ（上界オーダー）';
+  $('recordsChart').setAttribute('aria-label', `横軸はN = ${range}、縦軸は${score}（${recordsScaleMode() === 'log' ? '対数' : '線形'}）。オレンジは表示中のN、黒は選択位置。`);
+  const note = `表示中　N = ${range}　｜　グラフをクリックすると、そのNの順列を開きます。`;
+  if ($('rangeReadout').textContent !== note) $('rangeReadout').textContent = note;
+  for (const [id, a, b] of [['rangeAll', 1, MAX_CARDS], ['rangeMain', 1, MAIN_MAX], ['rangeSeminar', MAIN_MAX + 1, MAX_CARDS]]) {
+    $(id).setAttribute('aria-pressed', String(rangeStart === a && rangeEnd === b));
+  }
 }
 
 function renderRecordsOverview() {
   if ($('recordsPanel').hidden) return;
   const errorArea = $('recordsChartError');
   try {
+    updateChartLabels();
     renderRecordSummary();
     if (!recordSeries) return;
-    const result = drawRecordsChart($('recordsChart'), recordSeries, {
+    const result = drawRecordsChart($('recordsChart'), visibleRecords(), {
+      normalized: normalized(),
+      zoom: rangeStart !== 1 || rangeEnd !== MAX_CARDS,
       selectedN: initial.length || null,
       focusN: recordFocusN(),
       scaleMode: recordsScaleMode(),
@@ -317,6 +356,15 @@ $('copy').addEventListener('click', async () => {
   catch { $('copy').textContent = 'コピーできませんでした'; }
 });
 window.addEventListener('resize', () => { renderCharts(); renderRecordsOverview(); });
+$('recordsRange').addEventListener('submit', event => {
+  event.preventDefault();
+  setRange($('recordsFrom').valueAsNumber, $('recordsTo').valueAsNumber);
+});
+$('recordsRange').addEventListener('input', () => { $('rangeError').hidden = true; });
+$('rangeAll').addEventListener('click', () => setRange(1, MAX_CARDS));
+$('rangeMain').addEventListener('click', () => setRange(1, MAIN_MAX));
+$('rangeSeminar').addEventListener('click', () => setRange(MAIN_MAX + 1, MAX_CARDS));
+$('recordsMetric').addEventListener('change', renderRecordsOverview);
 $('recordsExtent').addEventListener('change', () => {
   if ($('recordsExtent').value === 'full') $('recordsScale').value = 'log';
   renderRecordsOverview();
@@ -325,14 +373,14 @@ $('recordsScale').addEventListener('change', renderRecordsOverview);
 $('nInput').addEventListener('input', renderRecordsOverview);
 $('recordsChart').addEventListener('pointermove', event => {
   if (!recordSeries) return;
-  const n = nearestRecordN(recordSeries, event.clientX, $('recordsChart'));
+  const n = nearestRecordN(visibleRecords(), event.clientX, $('recordsChart'));
   if (n !== recordsHoverN) { recordsHoverN = n; renderRecordsOverview(); }
 });
 $('recordsChart').addEventListener('pointerleave', () => {
   if (recordsHoverN !== null) { recordsHoverN = null; renderRecordsOverview(); }
 });
 $('recordsChart').addEventListener('click', event => {
-  const n = nearestRecordN(recordSeries, event.clientX, $('recordsChart'));
+  const n = nearestRecordN(visibleRecords(), event.clientX, $('recordsChart'));
   if (!n || !records?.has(n)) return;
   activateView('sim', true);
   void loadDeck(records.get(n).deck);

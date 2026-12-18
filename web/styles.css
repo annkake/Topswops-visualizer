@@ -843,3 +843,45 @@ textarea { font-size: 16px; }
 .rule { margin: 10px 0 14px; color: var(--muted); font-size: 16px; }
 .records-summary { margin: 12px 0 8px; }
 @media (max-width: 760px) { .rule { font-size: 15px; } }
+
+/* Record graph controls */
+.records-overview .section-head { align-items: center; flex-wrap: wrap; }
+.records-overview .section-head h2 { margin: 0; }
+.records-controls .scale-control { font-size: 14px; color: var(--muted); }
+.records-controls select, #recordsRange input, #recordsRange button {
+  border: 1px solid #b9c7bf; border-radius: 6px; background: var(--white);
+  padding: 6px 9px; font: 500 15px var(--sans); min-height: 38px;
+}
+#recordsRange, .range-fields, .range-presets {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+#recordsRange {
+  margin: 16px 0 10px; padding: 12px; border-radius: 8px;
+  background: #eff3ec; justify-content: space-between; gap: 10px 16px;
+}
+.range-fields { font-weight: 600; }
+#recordsRange input { width: 88px; font: 16px var(--mono); }
+#recordsRange button { padding-inline: 14px; color: var(--felt); font-weight: 600; }
+#recordsRange button[type=submit] { color: white; background: var(--felt); border-color: var(--felt); }
+#recordsRange button[aria-pressed=true] { background: #daeadf; border-color: #488069; }
+#recordsRange button:hover { border-color: var(--felt); }
+#rangeError { color: #9a2921; }
+#rangeReadout { margin-top: 8px; color: var(--muted); font-size: 14px; }
+#recordsRatio { color: #285f9f; font-variant-numeric: tabular-nums; font-weight: 600; font-size: .85em; }
+.records-legend b { font-weight: inherit; }
+.records-summary { justify-content: flex-start; column-gap: 24px; }
+@media (max-width: 760px) {
+  .records-overview .section-head { align-items: stretch; }
+  .records-controls { gap: 8px; }
+  .records-controls .scale-control { flex: 1 0 auto; justify-content: space-between; }
+  .records-controls select { font-size: 16px; }
+  .records-overview .fieldhead { flex-wrap: wrap; }
+  .records-overview #cloudState { flex: 1 1 180px; }
+  #recordsRange { padding: 9px; }
+  .range-fields, .range-presets { width: 100%; gap: 5px; }
+  #recordsRange input { flex: 1 1 56px; min-width: 0; width: 60px; padding-inline: 4px; }
+  #recordsRange button { padding-inline: 7px; font-size: 14px; }
+  .range-presets button { flex: 1 1 auto; }
+  .records-chart { padding: 2px; }
+  .records-summary { gap: 4px 16px; }
+}
