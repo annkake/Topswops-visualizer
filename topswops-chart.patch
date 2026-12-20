@@ -1,0 +1,629 @@
+diff --git a/index.html b/index.html
+index 3876e2e..0d7ba68 100644
+--- a/index.html
++++ b/index.html
+@@ -8,4 +8,4 @@
+ <title>Topswops — 反転シミュレータ</title>
+-<link rel="stylesheet" href="web/styles.css?v=seminar2">
+-<script defer src="web/bootstrap.js?v=seminar2"></script>
++<link rel="stylesheet" href="web/styles.css?v=records3">
++<script defer src="web/bootstrap.js?v=records3"></script>
+ </head>
+@@ -114,2 +114,8 @@
+     <div class="records-controls">
++    <label class="scale-control" for="recordsMetric"><span>表示</span>
++      <select id="recordsMetric">
++        <option value="score">最高スコア</option>
++        <option value="ratio">最高スコア ÷ N²</option>
++      </select>
++    </label>
+     <label class="scale-control" for="recordsScale">
+@@ -121,3 +127,3 @@
+     </label>
+-    <label class="scale-control" for="recordsExtent"><span>表示範囲</span>
++    <label class="scale-control" for="recordsExtent"><span>縦軸の範囲</span>
+       <select id="recordsExtent">
+@@ -129,2 +135,19 @@
+   </div>
++  <form id="recordsRange" aria-label="横軸の表示範囲" novalidate>
++    <div class="range-fields">
++      <span>N</span>
++      <input id="recordsFrom" type="number" inputmode="numeric" min="1" max="1024" step="1" value="1"
++             required aria-label="開始N" aria-describedby="rangeError">
++      <span>〜</span>
++      <input id="recordsTo" type="number" inputmode="numeric" min="1" max="1024" step="1" value="1024"
++             required aria-label="終了N" aria-describedby="rangeError">
++      <button type="submit">適用</button>
++    </div>
++    <div class="range-presets">
++      <button type="button" id="rangeAll">全範囲</button>
++      <button type="button" id="rangeMain">1〜512</button>
++      <button type="button" id="rangeSeminar">ゼミ 513〜1024</button>
++    </div>
++  </form>
++  <p class="message" id="rangeError" role="alert" hidden></p>
+   <div class="fieldhead"><p id="cloudState" role="status" class="hint">共有記録を取得中…</p>
+@@ -133,5 +156,5 @@
+   <div class="records-legend" aria-label="グラフの凡例">
+-    <span><i class="record-line"></i>登録最高スコア</span>
+-    <span><i class="quadratic-line"></i>N²（下界オーダー）</span>
+-    <span><i class="exponential-line"></i>φᴺ（上界オーダー）</span>
++    <span><i class="record-line"></i><b id="scoreLegend">登録最高スコア</b></span>
++    <span><i class="quadratic-line"></i><b id="squareLegend">N²（下界オーダー）</b></span>
++    <span><i class="exponential-line"></i><b id="phiLegend">φᴺ（上界オーダー）</b></span>
+   </div>
+@@ -141,2 +164,3 @@
+     <strong id="recordsFocusScore">—</strong>
++    <span id="recordsRatio" hidden></span>
+   </div>
+@@ -145,2 +169,3 @@
+   </div>
++  <p id="rangeReadout" role="status" class="hint"></p>
+   <div class="record-links"><a href="records.tsv" download>保存版TSVをダウンロード</a> · <a href="https://oeis.org/A000375" target="_blank" rel="noopener noreferrer">出典</a></div>
+diff --git a/tests/records-chart.test.js b/tests/records-chart.test.js
+index 87bf7e9..77ab371 100644
+--- a/tests/records-chart.test.js
++++ b/tests/records-chart.test.js
+@@ -2,7 +2,7 @@ import test from 'node:test';
+ import assert from 'node:assert/strict';
+ import { readFileSync } from 'node:fs';
+ import { parseRecords, buildRecordSeries, EXACT_MAXIMA } from '../web/records.js';
+-import { nearestRecordN, referenceScores, recordAxisMaximum, recordTicks, PHI } from '../web/charts.js';
++import { drawRecordsChart, plotRecord, ratioLabel, recordDomain, validRange, nearestRecordN, referenceScores, recordAxisMaximum, recordTicks, PHI } from '../web/charts.js';
+ 
+ const text = readFileSync(new URL('../records.tsv', import.meta.url), 'utf8');
+ const table = parseRecords(text);
+@@ -49,3 +49,70 @@ test('reference curves and plot range remain finite through N=512', () => {
+     assert.ok(ticks.every((v, i) => Number.isFinite(v) && (!i || v > ticks[i - 1])));
+   }
+ });
++
++test('inclusive N range, singleton and invalid input', () => {
++  assert.ok(validRange(1, 1024, 1024));
++  assert.ok(validRange(89, 89, 1024));
++  for (const [l, r] of [[0,1], [89,88], [513,1025], [NaN,70], [3.5,15], [5,6.5]]) {
++    assert.equal(validRange(l, r, 1024), false);
++  }
++  const range = buildRecordSeries(table).slice(21, 100);
++  assert.equal(nearestRecordN(range, 206, fakeCanvas()), 22);
++  assert.equal(nearestRecordN(range, 461, fakeCanvas()), 61);
++  assert.equal(nearestRecordN(range, 716, fakeCanvas()), 100);
++  assert.equal(nearestRecordN([range[67]], 100, fakeCanvas()), 89);
++});
++
++test('normalization applies to the score and both reference curves without changing source data', () => {
++  const p = Object.freeze({ n: 89, score: 11840 });
++  assert.equal(plotRecord(p, false).value, 11840);
++  const point = plotRecord(p, true);
++  assert.equal(point.value, 11840 / 89 ** 2);
++  assert.equal(point.quadratic, 1);
++  assert.equal(point.exponential, PHI ** 89 / 89 ** 2);
++  assert.equal(ratioLabel(0), '0');
++  assert.notEqual(ratioLabel(1 / 1024 ** 2), '0');
++});
++
++test('focused window isolates small improvements, even beside a zero', () => {
++  const series = [0, 1].map((score, i) => plotRecord({ n: 513 + i, score }, true));
++  const [lo, hi] = recordDomain(series, { normalized: true, zoom: true });
++  assert.equal(lo, 0);
++  assert.ok(hi > series[1].value && hi < 0.00001);
++  const log = recordTicks(hi, true, lo);
++  assert.ok(log.every((v, i) => !i || v > log[i - 1]));
++  assert.deepEqual(recordDomain([series[0]], { zoom: true }), [0, 1]);
++});
++
++test('canvas uses the actual range at desktop and phone widths, with finite coordinates', t => {
++  const old = globalThis.window;
++  globalThis.window = { devicePixelRatio: 2 };
++  t.after(() => { if (old === undefined) delete globalThis.window; else globalThis.window = old; });
++  for (const width of [254, 375, 900]) for (const normalized of [false, true]) {
++    for (const full of [false, true]) for (const scaleMode of ['log', 'linear']) {
++      for (const [l, r] of [[1,1024],[89,89],[510,514],[513,1024],[1023,1024]]) {
++        const labels = [], arcs = [];
++        const context = new Proxy({}, { get: (_, key) => (...args) => {
++          if (key === 'fillText') labels.push(args.shift());
++          if (key === 'arc') arcs.push(args[0]);
++          if (key === 'setLineDash') return;
++          assert.ok(args.every(Number.isFinite), key);
++          if (key === 'moveTo' || key === 'lineTo') assert.ok(args[1] >= -1 && args[1] <= 241);
++        }});
++        const canvas = { ...fakeCanvas(width), getContext: () => context };
++        const series = Array.from({ length: r-l+1 }, (_, i) => ({
++          n: i+l, score: table.get(i+l)?.score ?? Number(i+l === 513), exact: i+l <= 21
++        }));
++        const result = drawRecordsChart(canvas, series, {
++          normalized, full, scaleMode, selectedN: 50, focusN: r, zoom: l !== 1 || r !== 1024
++        });
++        assert.ok(result.maxScore > result.minScore);
++        assert.equal(new Set(labels.slice(0, 5)).size, 5);
++        assert.equal(labels[5], String(l));
++        assert.equal(labels.at(-1), String(r));
++        assert.equal(new Set(labels.slice(5)).size, labels.length - 5);
++        assert.equal(nearestRecordN(series, 100 + arcs.at(-1), canvas), r);
++      }
++    }
++  }
++});
+diff --git a/web/app.js b/web/app.js
+index 49920f0..ccd49fa 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -1,8 +1,8 @@
+ import { baseline, seminarTable } from './seminar.js?v=seminar2';
+ import { fetchSeminar, fetchShared, mergeRecords, publicEnabled, canSend, sendCandidate, getReceipt } from './shared.js?v=seminar2';
+-import { MAIN_MAX, countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=seminar2';
++import { MAX_CARDS, MAIN_MAX, countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=seminar2';
+ import { loadRecords, assessOptimality, buildRecordSeries, EXACT_MAXIMA } from './records.js?v=seminar2';
+-import { buildBars, drawChart, drawRecordsChart, nearestRecordN } from './charts.js?v=seminar2';
++import { buildBars, drawChart, drawRecordsChart, nearestRecordN, validRange, ratioLabel } from './charts.js?v=records3';
+ 
+ const $ = id => document.getElementById(id);
+ const format = n => n.toLocaleString('ja-JP');
+@@ -76,27 +76,66 @@ function recordsScaleMode() {
+   return $('recordsScale').value === 'linear' ? 'linear' : 'log';
+ }
+ 
++let rangeStart = 1, rangeEnd = MAX_CARDS;
++const visibleRecords = () => recordSeries?.slice(rangeStart - 1, rangeEnd);
++const normalized = () => $('recordsMetric').value === 'ratio';
++
++function setRange(left, right) {
++  const error = $('rangeError');
++  error.hidden = validRange(left, right, MAX_CARDS);
++  if (!error.hidden) {
++    error.textContent = left > right
++      ? '開始Nは終了N以下にしてください。'
++      : `1〜${MAX_CARDS}の整数を入力してください。`;
++    return;
++  }
++  rangeStart = left;
++  rangeEnd = right;
++  $('recordsFrom').value = left;
++  $('recordsTo').value = right;
++  recordsHoverN = null;
++  renderRecordsOverview();
++}
++
+ function recordFocusN() {
+-  if (recordsHoverN) return recordsHoverN;
+-  if (initial.length) return initial.length;
+-  const value = Number($('nInput').value);
+-  return Number.isInteger(value) && value >= 1 && value <= 1024 ? value : null;
++  const n = recordsHoverN ?? (initial.length || Number($('nInput').value));
++  return Number.isInteger(n) && n >= rangeStart && n <= rangeEnd ? n : rangeStart;
+ }
+ 
+ function renderRecordSummary() {
+   const n = recordFocusN();
+-  const record = n ? records?.get(n) : null;
++  const record = records?.get(n);
+   $('recordsFocusN').textContent = record ? `N = ${n}` : 'N = —';
+   $('recordsFocusScore').textContent = record ? `${format(record.score)} 手` : '—';
++  $('recordsRatio').hidden = !record || !normalized();
++  if (record && normalized()) $('recordsRatio').textContent = `スコア ÷ N² = ${ratioLabel(record.score / (n * n))}`;
++}
++
++function updateChartLabels() {
++  const ratio = normalized();
++  const range = rangeStart === rangeEnd ? String(rangeStart) : `${rangeStart}〜${rangeEnd}`;
++  const score = ratio ? '登録最高スコア ÷ N²' : '登録最高スコア';
++  $('scoreLegend').textContent = score;
++  $('squareLegend').textContent = ratio ? '1（N² ÷ N²）' : 'N²（下界オーダー）';
++  $('phiLegend').textContent = ratio ? 'φᴺ ÷ N²' : 'φᴺ（上界オーダー）';
++  $('recordsChart').setAttribute('aria-label', `横軸はN = ${range}、縦軸は${score}（${recordsScaleMode() === 'log' ? '対数' : '線形'}）。オレンジは表示中のN、黒は選択位置。`);
++  const note = `表示中　N = ${range}　｜　グラフをクリックすると、そのNの順列を開きます。`;
++  if ($('rangeReadout').textContent !== note) $('rangeReadout').textContent = note;
++  for (const [id, a, b] of [['rangeAll', 1, MAX_CARDS], ['rangeMain', 1, MAIN_MAX], ['rangeSeminar', MAIN_MAX + 1, MAX_CARDS]]) {
++    $(id).setAttribute('aria-pressed', String(rangeStart === a && rangeEnd === b));
++  }
+ }
+ 
+ function renderRecordsOverview() {
+   if ($('recordsPanel').hidden) return;
+   const errorArea = $('recordsChartError');
+   try {
++    updateChartLabels();
+     renderRecordSummary();
+     if (!recordSeries) return;
+-    const result = drawRecordsChart($('recordsChart'), recordSeries, {
++    const result = drawRecordsChart($('recordsChart'), visibleRecords(), {
++      normalized: normalized(),
++      zoom: rangeStart !== 1 || rangeEnd !== MAX_CARDS,
+       selectedN: initial.length || null,
+       focusN: recordFocusN(),
+       scaleMode: recordsScaleMode(),
+@@ -317,6 +356,15 @@ $('copy').addEventListener('click', async () => {
+   catch { $('copy').textContent = 'コピーできませんでした'; }
+ });
+ window.addEventListener('resize', () => { renderCharts(); renderRecordsOverview(); });
++$('recordsRange').addEventListener('submit', event => {
++  event.preventDefault();
++  setRange($('recordsFrom').valueAsNumber, $('recordsTo').valueAsNumber);
++});
++$('recordsRange').addEventListener('input', () => { $('rangeError').hidden = true; });
++$('rangeAll').addEventListener('click', () => setRange(1, MAX_CARDS));
++$('rangeMain').addEventListener('click', () => setRange(1, MAIN_MAX));
++$('rangeSeminar').addEventListener('click', () => setRange(MAIN_MAX + 1, MAX_CARDS));
++$('recordsMetric').addEventListener('change', renderRecordsOverview);
+ $('recordsExtent').addEventListener('change', () => {
+   if ($('recordsExtent').value === 'full') $('recordsScale').value = 'log';
+   renderRecordsOverview();
+@@ -325,14 +373,14 @@ $('recordsScale').addEventListener('change', renderRecordsOverview);
+ $('nInput').addEventListener('input', renderRecordsOverview);
+ $('recordsChart').addEventListener('pointermove', event => {
+   if (!recordSeries) return;
+-  const n = nearestRecordN(recordSeries, event.clientX, $('recordsChart'));
++  const n = nearestRecordN(visibleRecords(), event.clientX, $('recordsChart'));
+   if (n !== recordsHoverN) { recordsHoverN = n; renderRecordsOverview(); }
+ });
+ $('recordsChart').addEventListener('pointerleave', () => {
+   if (recordsHoverN !== null) { recordsHoverN = null; renderRecordsOverview(); }
+ });
+ $('recordsChart').addEventListener('click', event => {
+-  const n = nearestRecordN(recordSeries, event.clientX, $('recordsChart'));
++  const n = nearestRecordN(visibleRecords(), event.clientX, $('recordsChart'));
+   if (!n || !records?.has(n)) return;
+   activateView('sim', true);
+   void loadDeck(records.get(n).deck);
+diff --git a/web/bootstrap.js b/web/bootstrap.js
+index 6d81a1a..44ba50f 100644
+--- a/web/bootstrap.js
++++ b/web/bootstrap.js
+@@ -2,7 +2,7 @@
+ (async () => {
+   const startup = document.getElementById('startupStatus');
+   try {
+-    const app = await import('./app.js?v=seminar2');
++    const app = await import('./app.js?v=records3');
+     await app.initialize();
+     startup.hidden = true;
+   } catch (error) {
+diff --git a/web/charts.js b/web/charts.js
+index 02f0921..d4a091c 100644
+--- a/web/charts.js
++++ b/web/charts.js
+@@ -69,49 +69,83 @@ function setupCanvas(canvas) {
+   return { ctx, width, height };
+ }
+ 
+-const RECORD_MARGIN = { left: 106, right: 24, top: 22, bottom: 40 };
+ export const PHI = (1 + Math.sqrt(5)) / 2;
+ 
++export function validRange(left, right, max) {
++  return Number.isInteger(left) && Number.isInteger(right) && 1 <= left && left <= right && right <= max;
++}
++
++export function ratioLabel(value) {
++  return value.toLocaleString('ja-JP', { maximumSignificantDigits: 8 });
++}
++
+ /** Asymptotic comparison curves, not exact pointwise bounds. */
+-export function referenceScores(n) {
+-  return { quadratic: n * n, exponential: PHI ** n };
++export function referenceScores(n, normalized = false) {
++  const divisor = normalized ? n * n : 1;
++  return { quadratic: n * n / divisor, exponential: PHI ** n / divisor };
+ }
+ 
+-export function recordAxisMaximum(series, full = false) {
+-  return series.reduce((max, { n, score }) => {
+-    const { quadratic, exponential } = referenceScores(n);
+-    return Math.max(max, score, quadratic, full ? exponential : 0);
++export function plotRecord({ n, score, exact }, normalized) {
++  const value = normalized ? score / (n * n) : score;
++  return { n, value, exact, ...referenceScores(n, normalized) };
++}
++
++export function recordAxisMaximum(series, full = false, normalized = false) {
++  return series.reduce((max, point) => {
++    const { value, quadratic, exponential } = plotRecord(point, normalized);
++    return Math.max(max, value, quadratic, full ? exponential : 0);
+   }, 1);
+ }
+ 
+-function axisLabel(value) {
+-  return value >= 1e7 ? value.toExponential(1) : Math.round(value).toLocaleString('ja-JP');
++export function recordTicks(max, logarithmic, min = 0) {
++  // Equal screen spacing also works for a narrow range and tiny positive ratios.
++  const a = logarithmic ? Math.log1p(min) : min;
++  const b = logarithmic ? Math.log1p(max) : max;
++  return Array.from({ length: 5 }, (_, i) => {
++    if (i === 0) return min;
++    if (i === 4) return max;
++    const t = a + (b - a) * i / 4;
++    return logarithmic ? Math.expm1(t) : t;
++  });
+ }
+ 
+-export function recordTicks(max, logarithmic) {
+-  if (!logarithmic) return Array.from({ length: 5 }, (_, i) => max * i / 4);
+-  const topPower = Math.floor(Math.log10(max + 1));
+-  const stride = Math.max(1, Math.ceil(topPower / 5));
+-  const ticks = [0];
+-  for (let power = stride; power <= topPower; power += stride) {
+-    const value = 10 ** power - 1;
+-    if (Math.log10(value + 1) / Math.log10(max + 1) < 0.90) ticks.push(value);
++function axisLabel(value, step) {
++  if (value === 0) return '0';
++  if (value >= 1e7 || value < 0.0001) {
++    return value.toExponential(Math.min(8, Math.max(1, Math.ceil(Math.log10(value / step)) + 1)));
+   }
+-  ticks.push(max);
+-  return ticks;
++  const decimals = Math.min(10, Math.max(0, 1 - Math.floor(Math.log10(step))));
++  return value.toLocaleString('ja-JP', { maximumFractionDigits: decimals });
++}
++
++function recordFrame(width) {
++  const left = width < 480 ? 78 : 106;
++  const right = width < 480 ? 21 : 24;
++  return { left, right, top: 22, bottom: 40, plotWidth: Math.max(1, width - left - right) };
+ }
+ 
+ export function nearestRecordN(series, clientX, canvas) {
+   if (!series?.length) return null;
+   const rect = canvas.getBoundingClientRect();
+-  const width = Math.round(rect.width), height = Math.round(rect.height);
+-  if (!width || !height) return null;
+-  const margin = RECORD_MARGIN;
+-  const plotWidth = Math.max(1, width - margin.left - margin.right);
+-  const x = Math.max(margin.left, Math.min(width - margin.right, clientX - rect.left));
+-  const ratio = (x - margin.left) / plotWidth;
+-  const n = 1 + Math.round(ratio * (series.length - 1));
+-  return Math.max(1, Math.min(series.length, n));
++  if (!rect.width || !rect.height) return null;
++  const { left, plotWidth } = recordFrame(Math.round(rect.width));
++  const ratio = Math.max(0, Math.min(1, (clientX - rect.left - left) / plotWidth));
++  return series[Math.round(ratio * (series.length - 1))].n;
++}
++
++export function recordDomain(points, { full, zoom, normalized }) {
++  // In a zoomed window the record itself determines the scale. Otherwise N²
++  // would compress the seminar's first few improvements into a single pixel.
++  let low = Infinity, high = 0;
++  for (const p of points) {
++    low = Math.min(low, p.value);
++    high = Math.max(high, p.value, zoom && !full ? 0 : p.quadratic, full ? p.exponential : 0);
++  }
++  if (!zoom || full) return [0, high];
++  if (high === 0) return [0, 1];
++  const pad = (high - low || high) * 0.08;
++  return normalized ? [Math.max(0, low - pad), high + pad]
++    : [Math.max(0, Math.floor(low - pad)), Math.ceil(high + pad)];
+ }
+ 
+ export function drawRecordsChart(canvas, series, options = {}) {
+@@ -119,107 +153,113 @@ export function drawRecordsChart(canvas, series, options = {}) {
+   if (!surface || !series?.length) return null;
+   const { ctx, width, height } = surface;
+   const scaleMode = options.scaleMode === 'linear' ? 'linear' : 'log';
+-  const selectedN = options.selectedN ?? null;
+-  const focusN = options.focusN ?? selectedN;
+-  const margin = RECORD_MARGIN;
+-  const plotWidth = Math.max(1, width - margin.left - margin.right);
+-  const plotHeight = Math.max(1, height - margin.top - margin.bottom);
+-  const maxScore = recordAxisMaximum(series, options.full === true);
+-  const xAt = n => margin.left + (series.length === 1 ? 0 : (n - 1) / (series.length - 1) * plotWidth);
+-  const yRatio = score => {
+-    if (!maxScore) return 0;
+-    if (scaleMode === 'linear') return score / maxScore;
+-    return Math.log10(score + 1) / Math.log10(maxScore + 1);
+-  };
+-  const yAt = score => margin.top + (1 - yRatio(score)) * plotHeight;
++  const { selectedN, focusN = selectedN, normalized = false } = options;
++  const { left, right, top, bottom, plotWidth } = recordFrame(width);
++  const plotHeight = Math.max(1, height - top - bottom);
++  const points = series.map(point => plotRecord(point, normalized));
++  const [minScore, maxScore] = recordDomain(points, options);
++  const first = points[0].n, last = points.at(-1).n;
++  const xAt = n => left + (last === first ? 0.5 : (n - first) / (last - first)) * plotWidth;
++  const log = scaleMode === 'log';
++  const transform = log ? Math.log1p : x => x;
++  const minY = transform(minScore), span = transform(maxScore) - minY;
++  const yAt = score => top + (1 - (transform(score) - minY) / span) * plotHeight;
+ 
+   ctx.strokeStyle = '#d6dcd2';
+   ctx.lineWidth = 1;
+   ctx.beginPath();
+-  ctx.moveTo(margin.left, margin.top);
+-  ctx.lineTo(margin.left, height - margin.bottom);
+-  ctx.lineTo(width - margin.right, height - margin.bottom);
++  ctx.moveTo(left, top);
++  ctx.lineTo(left, height - bottom);
++  ctx.lineTo(width - right, height - bottom);
+   ctx.stroke();
+ 
+-  ctx.fillStyle = '#586863';
+-  ctx.font = '15px system-ui, sans-serif';
++  ctx.font = (width < 480 ? '12px' : '15px') + ' system-ui, sans-serif';
+   ctx.textAlign = 'right';
+   ctx.textBaseline = 'middle';
+-  const ticks = recordTicks(maxScore, scaleMode === 'log');
+-  for (const value of ticks) {
++  const ticks = recordTicks(maxScore, log, minScore);
++  for (const [i, value] of ticks.entries()) {
++    const step = i === 0 ? ticks[1] - value : value - ticks[i - 1];
+     const y = yAt(value);
+-    ctx.strokeStyle = '#ebeee7';
++    ctx.strokeStyle = '#e3e9e1';
+     ctx.beginPath();
+-    ctx.moveTo(margin.left, y);
+-    ctx.lineTo(width - margin.right, y);
++    ctx.moveTo(left, y);
++    ctx.lineTo(width - right, y);
+     ctx.stroke();
+     ctx.fillStyle = '#586863';
+-    ctx.fillText(axisLabel(value), margin.left - 6, y);
++    ctx.fillText(axisLabel(value, step), left - 7, y, left - 8);
+   }
+ 
+-  const exactCount = series.filter(point => point.exact).length;
+-  if (exactCount > 0) {
+-    const left = xAt(1), right = xAt(exactCount);
++  const exact = points.filter(p => p.exact);
++  if (exact.length) {
++    const x = first === last ? left : xAt(exact[0].n);
+     ctx.fillStyle = 'rgba(120, 156, 132, 0.10)';
+-    ctx.fillRect(left, margin.top, Math.max(1, right - left), plotHeight);
++    ctx.fillRect(x, top, first === last ? plotWidth : Math.max(1, xAt(exact.at(-1).n) - x), plotHeight);
+   }
+ 
+-  // Clip the reference curves to the chosen plotting region. In record-focus
+-  // mode the exponential curve quickly exits the plot; do not flatten it.
+-  ctx.save();
+-  ctx.beginPath();
+-  ctx.rect(margin.left, margin.top, plotWidth, plotHeight);
+-  ctx.clip();
+-  function drawSeries(getScore, color, dash) {
++  function dot(point, value, radius, fill, stroke) {
++    if (value < minScore || value > maxScore) return;
++    ctx.beginPath();
++    ctx.arc(xAt(point.n), yAt(value), radius, 0, Math.PI * 2);
++    ctx.fillStyle = fill;
++    ctx.fill();
++    if (stroke) {
++      ctx.strokeStyle = stroke;
++      ctx.lineWidth = 2;
++      ctx.stroke();
++    }
++  }
++
++  function drawSeries(key, color, dash) {
++    ctx.save();
++    ctx.beginPath();
++    ctx.rect(left, top - 1.5, plotWidth, plotHeight + 3);
++    ctx.clip();
+     ctx.strokeStyle = color;
+     ctx.lineWidth = 2.6;
+     ctx.setLineDash(dash);
+     ctx.beginPath();
+-    for (let i = 0; i < series.length; i++) {
+-      const point = series[i];
+-      const value = getScore(point);
+-      // Stop beyond the top boundary; avoid enormous canvas coordinates.
+-      const y = yAt(Math.min(value, maxScore * 2));
+-      if (i === 0) ctx.moveTo(xAt(point.n), y);
+-      else ctx.lineTo(xAt(point.n), y);
+-      if (value > maxScore) break;
++    // Clip segments in axis space before passing coordinates to canvas.
++    // In particular φ^N/N² can leave the plot and then enter it again.
++    for (let i = 1; i < points.length; ++i) {
++      const p = points[i - 1], q = points[i];
++      const a = p[key], b = q[key];
++      if (Math.min(a, b) > maxScore || Math.max(a, b) < minScore) continue;
++      const x0 = xAt(p.n), x1 = xAt(q.n);
++      const y0 = yAt(a), y1 = yAt(b);
++      const clip = y => Math.min(top + plotHeight, Math.max(top, y));
++      const edge = (x, y) => clip(y) === y ? x : x0 + (clip(y) - y0) / (y1 - y0) * (x1 - x0);
++      if (i === 1 || a < minScore || a > maxScore) ctx.moveTo(edge(x0, y0), clip(y0));
++      ctx.lineTo(edge(x1, y1), clip(y1));
+     }
+     ctx.stroke();
++    ctx.restore();
++    if (points.length === 1) dot(points[0], points[0][key], 3, color);
++    else if (key === 'value' && plotWidth / (points.length - 1) >= 12) {
++      for (const p of points) dot(p, p.value, 2.8, color);
++    }
+   }
+-  const recordScore = point => point.score;
+-  drawSeries(point => referenceScores(point.n).quadratic, '#25815e', [6, 4]);
+-  drawSeries(point => referenceScores(point.n).exponential, '#a05b26', [3, 4]);
+-  drawSeries(recordScore, '#3977c3', []);
+-  ctx.restore();
+-
+-  const drawMarker = (n, radius, fillStyle, strokeStyle) => {
+-    if (!n || n < 1 || n > series.length) return;
+-    const point = series[n - 1];
+-    const x = xAt(point.n), y = yAt(point.score);
+-    ctx.beginPath();
+-    ctx.arc(x, y, radius, 0, Math.PI * 2);
+-    ctx.fillStyle = fillStyle;
+-    ctx.fill();
+-    ctx.strokeStyle = strokeStyle;
+-    ctx.lineWidth = 2;
+-    ctx.stroke();
+-  };
+-
+-  if (selectedN) drawMarker(selectedN, 4.5, '#ff975b', '#8e3c16');
+-  if (focusN && focusN !== selectedN) drawMarker(focusN, 4, '#182e29', '#fffefa');
++  drawSeries('quadratic', '#25815e', [6, 4]);
++  drawSeries('exponential', '#a05b26', [3, 4]);
++  drawSeries('value', '#3977c3', []);
++  const selected = points.find(p => p.n === selectedN);
++  const focused = points.find(p => p.n === focusN);
++  if (selected) dot(selected, selected.value, 4.5, '#ff975b', '#8e3c16');
++  if (focused && focused !== selected) dot(focused, focused.value, 4, '#182e29', '#fffefa');
+ 
+   ctx.textAlign = 'center';
+   ctx.textBaseline = 'top';
+   ctx.fillStyle = '#586863';
+-  for (const n of (width < 420 ? [1, series.length / 2, series.length] : [1, ...[1,2,3,4].map(i => i * series.length / 4)])) {
++  const intervals = Math.min(last - first, Math.max(1, Math.min(6, Math.floor(plotWidth / 56))));
++  for (let i = 0; i <= intervals; ++i) {
++    const n = intervals ? first + Math.round(i * (last - first) / intervals) : first;
+     const x = xAt(n);
+     ctx.beginPath();
+-    ctx.moveTo(x, height - margin.bottom);
+-    ctx.lineTo(x, height - margin.bottom + 4);
++    ctx.moveTo(x, height - bottom);
++    ctx.lineTo(x, height - bottom + 4);
+     ctx.strokeStyle = '#d6dcd2';
++    ctx.lineWidth = 1;
+     ctx.stroke();
+-    ctx.fillText(String(n), x, height - margin.bottom + 6);
++    ctx.fillText(String(n), x, height - bottom + 6);
+   }
+-
+-  return { maxScore, scaleMode };
++  return { minScore, maxScore, scaleMode };
+ }
+diff --git a/web/styles.css b/web/styles.css
+index 10bb259..893679a 100644
+--- a/web/styles.css
++++ b/web/styles.css
+@@ -843,3 +843,45 @@ textarea { font-size: 16px; }
+ .rule { margin: 10px 0 14px; color: var(--muted); font-size: 16px; }
+ .records-summary { margin: 12px 0 8px; }
+ @media (max-width: 760px) { .rule { font-size: 15px; } }
++
++/* Record graph controls */
++.records-overview .section-head { align-items: center; flex-wrap: wrap; }
++.records-overview .section-head h2 { margin: 0; }
++.records-controls .scale-control { font-size: 14px; color: var(--muted); }
++.records-controls select, #recordsRange input, #recordsRange button {
++  border: 1px solid #b9c7bf; border-radius: 6px; background: var(--white);
++  padding: 6px 9px; font: 500 15px var(--sans); min-height: 38px;
++}
++#recordsRange, .range-fields, .range-presets {
++  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
++}
++#recordsRange {
++  margin: 16px 0 10px; padding: 12px; border-radius: 8px;
++  background: #eff3ec; justify-content: space-between; gap: 10px 16px;
++}
++.range-fields { font-weight: 600; }
++#recordsRange input { width: 88px; font: 16px var(--mono); }
++#recordsRange button { padding-inline: 14px; color: var(--felt); font-weight: 600; }
++#recordsRange button[type=submit] { color: white; background: var(--felt); border-color: var(--felt); }
++#recordsRange button[aria-pressed=true] { background: #daeadf; border-color: #488069; }
++#recordsRange button:hover { border-color: var(--felt); }
++#rangeError { color: #9a2921; }
++#rangeReadout { margin-top: 8px; color: var(--muted); font-size: 14px; }
++#recordsRatio { color: #285f9f; font-variant-numeric: tabular-nums; font-weight: 600; font-size: .85em; }
++.records-legend b { font-weight: inherit; }
++.records-summary { justify-content: flex-start; column-gap: 24px; }
++@media (max-width: 760px) {
++  .records-overview .section-head { align-items: stretch; }
++  .records-controls { gap: 8px; }
++  .records-controls .scale-control { flex: 1 0 auto; justify-content: space-between; }
++  .records-controls select { font-size: 16px; }
++  .records-overview .fieldhead { flex-wrap: wrap; }
++  .records-overview #cloudState { flex: 1 1 180px; }
++  #recordsRange { padding: 9px; }
++  .range-fields, .range-presets { width: 100%; gap: 5px; }
++  #recordsRange input { flex: 1 1 56px; min-width: 0; width: 60px; padding-inline: 4px; }
++  #recordsRange button { padding-inline: 7px; font-size: 14px; }
++  .range-presets button { flex: 1 1 auto; }
++  .records-chart { padding: 2px; }
++  .records-summary { gap: 4px 16px; }
++}
