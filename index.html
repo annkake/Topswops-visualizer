@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'self'; style-src 'self'; connect-src 'self' https://topswops-records-1fce0836.annkake.workers.dev https://topswops-seminar-fd39e114.annkake.workers.dev; base-uri 'none'; object-src 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'self'; style-src 'self'; connect-src 'self' https://topswops-1024.annkake.workers.dev; base-uri 'none'; object-src 'none'; form-action 'none'">
 <title>Topswops — 反転シミュレータ</title>
-<link rel="stylesheet" href="web/styles.css?v=records3">
-<script defer src="web/bootstrap.js?v=records3"></script>
+<link rel="stylesheet" href="web/styles.css?v=ts1024">
+<script defer src="web/bootstrap.js?v=ts1024"></script>
 </head>
 <body>
 <main class="wrap">
@@ -19,6 +19,7 @@
 <div class="view-tabs" role="tablist" aria-label="表示画面">
   <button id="simTab" type="button" role="tab" aria-selected="true" aria-controls="simPanel">シミュレーション</button>
   <button id="recordsTab" type="button" role="tab" aria-selected="false" aria-controls="recordsPanel" tabindex="-1">最高スコア</button>
+  <button id="experimentsTab" type="button" role="tab" aria-selected="false" aria-controls="experimentsPanel" tabindex="-1">実験統計</button>
 </div>
 <p id="startupStatus" class="startup-status" role="status">起動中…</p>
 <div class="record-load" id="recordLoad" hidden>
@@ -68,7 +69,6 @@
 <aside class="panel">
   <h2>初期順列</h2>
   <form id="genForm">
-    <p class="hint"><a href="?n=513">ゼミ用 N=513〜1024</a> は恒等順列（1, 2, …, N）の0手から開始し、各 N の記録を独立に集計します。</p>
     <label class="fieldlabel" for="nInput">カード枚数 N</label>
     <div class="inputs"><input class="count" id="nInput" type="number" min="1" max="1024" step="1" required value="50"><button id="generate" class="btn primary" type="submit" disabled>生成</button></div>
     
@@ -96,7 +96,7 @@
     <p id="sharedReference"></p>
     <p class="hint" role="status" id="sharedStatus">共有記録を取得中…</p>
     <button class="btn primary apply" id="sendShared" type="button" disabled>新記録を送信</button>
-    <button type="button" class="plain" id="checkSeminar" hidden disabled>検算テスト（N=513の初期解を送信）</button>
+    <button type="button" class="plain" id="checkSeminar" hidden disabled>検算テスト（N=513）</button>
     <div id="sharedChallenge"></div>
     <p class="hint" id="submissionStatus" role="status"></p>
   </section>
@@ -146,7 +146,7 @@
     <div class="range-presets">
       <button type="button" id="rangeAll">全範囲</button>
       <button type="button" id="rangeMain">1〜512</button>
-      <button type="button" id="rangeSeminar">ゼミ 513〜1024</button>
+      <button type="button" id="rangeSeminar">513〜1024</button>
     </div>
   </form>
   <p class="message" id="rangeError" role="alert" hidden></p>
@@ -169,6 +169,29 @@
   </div>
   <p id="rangeReadout" role="status" class="hint"></p>
   <div class="record-links"><a href="records.tsv" download>保存版TSVをダウンロード</a> · <a href="https://oeis.org/A000375" target="_blank" rel="noopener noreferrer">出典</a></div>
+</section>
+<section id="experimentsPanel" role="tabpanel" aria-labelledby="experimentsTab" tabindex="0" hidden>
+  <div class="ex-head"><h2>実験統計</h2><span id="exState" role="status">取得中…</span></div>
+  <div class="ex-controls">
+    <label>実験 <select id="exRun"></select></label>
+    <label>開始 <input type="datetime-local" id="exFrom"></label>
+    <label>終了 <input type="datetime-local" id="exTo"></label>
+    <button id="exAll" type="button">全期間</button>
+    <button id="exNow" type="button">再取得</button>
+    <button id="exSave" type="button">CSVを保存</button>
+  </div>
+  <p class="hint">時刻は端末の現地時間。終了時刻は含みません。共有記録を更新した差分だけをサーバの受付時刻で集計します。</p>
+  <div id="exSummary"></div>
+  <article><h3>計算機の稼働状況</h3><div id="exTimeline"></div>
+    <p class="hint">着色区間は探索中の応答あり。約1分ごとに確認し、150秒以上応答がなければ空白にします。</p></article>
+  <article><h3>1時間ごとの改善量</h3><div class="ex-scroll" id="exHours"></div></article>
+  <article><h3>N別の改善量</h3>
+    <label>表示範囲 <select id="exRange"><option value="all">全範囲 22〜1024</option><option value="prime">100以下の素数 23〜97</option><option value="low">22〜512</option><option value="high">513〜1024</option></select></label>
+    <div class="ex-scroll" id="exN"></div><output id="exPoint">グラフにカーソルを合わせると値を表示します。</output></article>
+  <article><h3>戦略別の改善量</h3>
+    <p class="hint">直接は最後の手法、起点は同じPCで最大6世代さかのぼった手法に全量を配分。波及は起点に含まれる子孫分です。各列を合算しないでください。</p>
+    <div class="ex-scroll"><table><thead><tr><th>戦略</th><th>更新回数</th><th>直接</th><th>起点</th><th>うち波及</th></tr></thead><tbody id="exMethods"></tbody></table></div>
+  </article>
 </section>
 <footer class="footer">初期候補には公開解とその派生を使用しています。 <a href="https://azspcs.com/Contest/Cards/FinalReport" target="_blank" rel="noopener noreferrer">AZsPCs Topswops ↗</a> · <a href="https://benchaffin.com/topswops/topswops.html" target="_blank" rel="noopener noreferrer">Ben Chaffin ↗</a></footer>
 <div class="sr" id="status" role="status"></div>

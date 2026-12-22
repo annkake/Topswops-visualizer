@@ -885,3 +885,27 @@ textarea { font-size: 16px; }
   .records-chart { padding: 2px; }
   .records-summary { gap: 4px 16px; }
 }
+
+#experimentsPanel .ex-head, .ex-controls { display:flex; align-items:center; gap:12px; flex-wrap:wrap; justify-content:space-between }
+#experimentsPanel h2 { margin:8px 0; font-size:24px }
+#experimentsPanel h3 { font-size:17px; margin:0 0 12px }
+#experimentsPanel article { margin:16px 0; padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--white); min-width:0 }
+#experimentsPanel input,#experimentsPanel button,#experimentsPanel select { font:inherit; font-size:14px; border:1px solid #a9b5ab; border-radius:7px; background:var(--white); color:var(--ink); padding:8px; max-width:100% }
+#experimentsPanel button { cursor:pointer; font-weight:600 }
+#experimentsPanel button:disabled { opacity:.55 }
+#experimentsPanel #exSave { color:white; background:var(--felt) }
+#exState, #exPoint, .ex-controls, #experimentsPanel label { font-size:13px; color:var(--muted) }
+#exSummary { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; color:var(--muted); font-size:13px }
+#exSummary div { padding:14px; border-radius:10px; background:#e6eee6 }
+#exSummary strong { font-size:clamp(15px,2.4vw,25px); display:block; color:var(--felt); font-variant-numeric:tabular-nums }
+#experimentsPanel svg { width:100%; min-width:680px; display:block }
+.ex-scroll,#exTimeline { overflow-x:auto }
+#experimentsPanel table { width:100%; border-collapse:collapse; white-space:nowrap; font-size:14px; font-variant-numeric:tabular-nums }
+#experimentsPanel :is(td,th) { text-align:right; padding:10px; border-bottom:1px solid var(--line) }
+#experimentsPanel :is(td,th):first-child { text-align:left }
+@media (max-width:600px) {
+  .view-tabs button { font-size:13px; padding-inline:2px }
+  #exSummary { grid-template-columns:1fr 1fr }
+  #exSummary div:first-child { grid-column:1/-1 }
+  #experimentsPanel article { padding:10px }
+}

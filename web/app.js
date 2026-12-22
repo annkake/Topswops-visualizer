@@ -1,8 +1,9 @@
-import { baseline, seminarTable } from './seminar.js?v=seminar2';
-import { fetchSeminar, fetchShared, mergeRecords, publicEnabled, canSend, sendCandidate, getReceipt } from './shared.js?v=seminar2';
-import { MAX_CARDS, MAIN_MAX, countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=seminar2';
-import { loadRecords, assessOptimality, buildRecordSeries, EXACT_MAXIMA } from './records.js?v=seminar2';
-import { buildBars, drawChart, drawRecordsChart, nearestRecordN, validRange, ratioLabel } from './charts.js?v=records3';
+import { experiments } from './experiments.js?v=ts1024';
+import { baseline, seminarTable } from './seminar.js?v=ts1024';
+import { fetchSeminar, fetchShared, mergeRecords, publicEnabled, canSend, sendCandidate, getReceipt } from './shared.js?v=ts1024';
+import { MAX_CARDS, MAIN_MAX, countFixedPoints, flip, parsePermutation, simulate, isFixedPoint } from './simulation.js?v=ts1024';
+import { loadRecords, assessOptimality, buildRecordSeries, EXACT_MAXIMA } from './records.js?v=ts1024';
+import { buildBars, drawChart, drawRecordsChart, nearestRecordN, validRange, ratioLabel } from './charts.js?v=ts1024';
 
 const $ = id => document.getElementById(id);
 const format = n => n.toLocaleString('ja-JP');
@@ -29,7 +30,7 @@ function startSearch() {
   }
   if (!history) return;
   try {
-    const worker = new Worker(new URL('./search-worker.mjs?v=seminar2', import.meta.url), { type: 'module' });
+    const worker = new Worker(new URL('./search-worker.mjs?v=ts1024', import.meta.url), { type: 'module' });
     searchWorker = worker;
     $('searchStart').textContent = '停止';
     $('searchInfo').textContent = '探索中…';
@@ -430,9 +431,10 @@ async function refreshRecords() {
 // The two views share simulation state, but only the active panel is visible.
 function activateView(view, focusTab = false) {
   const showRecords = view === 'records';
-  if (showRecords) stop();
+  if (view !== 'sim') stop();
+  experiments(view === 'experiments');
   recordsHoverN = null;
-  for (const [name, active] of [['sim', !showRecords], ['records', showRecords]]) {
+  for (const [name, active] of [['sim', view === 'sim'], ['records', showRecords], ['experiments', view === 'experiments']]) {
     const tab = $(name + 'Tab');
     tab.setAttribute('aria-selected', String(active));
     tab.tabIndex = active ? 0 : -1;
@@ -440,16 +442,16 @@ function activateView(view, focusTab = false) {
     if (active && focusTab) tab.focus({ preventScroll: true });
   }
   if (showRecords) renderRecordsOverview();
-  else renderCharts();
+  else if (view === 'sim') renderCharts();
 }
 
 function installTabs() {
-  const names = ['sim', 'records'];
+  const names = ['sim', 'records', 'experiments'];
   names.forEach((name, index) => {
     const tab = $(name + 'Tab');
     tab.addEventListener('click', () => activateView(name));
     tab.addEventListener('keydown', event => {
-      const target = { ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1 }[event.key];
+      const target = { ArrowLeft: (index + 2) % 3, ArrowRight: (index + 1) % 3, Home: 0, End: 2 }[event.key];
       if (target === undefined) return;
       event.preventDefault();
       activateView(names[target], true);
@@ -461,27 +463,32 @@ let staticRecords = null, cloudRecords = null, enabled = false, refreshing = fal
 let sending = false, polling = false, pending = null, submitted = '';
 let cloudStatus = '共有記録を取得中…';
 
+let checkSize = 513;
 let seminar = baseline, seminarEnabled = false, pendingN = 0;
-let seminarStatus = 'ゼミ記録を取得中…';
+let seminarStatus = 'N≥513の記録を取得中…';
 function allRecords() {
   return mergeRecords(mergeRecords(staticRecords, cloudRecords ?? []), seminar);
 }
 async function refreshSeminar() {
   try {
     const data = await fetchSeminar();
+    const wasBaseline = seminar===baseline;
     seminar = seminarTable(data);
     seminarEnabled = data.public_submissions === true;
-    seminarStatus = !seminarEnabled ? 'ゼミ投稿停止中' :
-      data.verifier_recent ? 'ゼミ投稿受付中・検算PC応答あり' : 'ゼミ投稿受付中・検算PCの応答待ち';
+    seminarStatus = !seminarEnabled ? 'N≥513の投稿停止中' :
+      data.verifier_recent ? 'N≥513の投稿受付中・検算PC応答あり' : 'N≥513の投稿受付中・検算PCの応答待ち';
     if (records) {
       records = allRecords();
+      if (wasBaseline && initial.length>512 && initial.every((v,i)=>v===i+1)
+          && $('perm').value===initial.join(' ') && records.get(initial.length)?.score>0)
+        void loadDeck(records.get(initial.length).deck);
       recordSeries = buildRecordSeries(records);
       renderRecordsOverview();
       if (history) showOptimality();
     }
   } catch {
     seminarEnabled = false;
-    seminarStatus = seminar === baseline ? 'ゼミ用APIに接続できません。初期解を表示中。' : 'ゼミ記録は前回取得分です。';
+    seminarStatus = seminar === baseline ? '大規模NのAPIに接続できません。初期解を表示中。' : 'N≥513の記録は前回取得分です。';
   }
   updateSharedButton();
 }
@@ -495,7 +502,7 @@ function updateSharedButton() {
   const active = n > 512 ? seminarEnabled : enabled;
   $('sendShared').disabled = !active || sending || edited || same || !ready;
   $('sendShared').textContent = sending ? '認証・送信中…' : '新記録を送信';
-  $('checkSeminar').disabled = sending || !seminarEnabled;
+  $('checkSeminar').disabled = sending || !records?.has(checkSize) || !(checkSize === 512 ? enabled : seminarEnabled);
   $('refreshShared').disabled = refreshing;
   $('refreshChart').disabled = refreshing;
   $('cloudState').textContent = cloudStatus + ' ／ ' + seminarStatus;
@@ -509,6 +516,7 @@ function updateSharedButton() {
     else if (ready) hint = '最高記録を ' + format(history.length - reference) + ' 手上回りました。';
     else hint = '最高記録を超えると送信できます。';
   }
+  if (ready && initial.some((x,i) => x === i + 1)) hint += ' 固定点を解消し、延長した順列で検算します。';
   $('sharedReference').textContent = label;
   $('sharedStatus').textContent = active && n > 512 ? seminarStatus + '。' + hint : hint;
 }
@@ -576,8 +584,8 @@ $('checkSeminar').addEventListener('click', async () => {
   if ($('checkSeminar').disabled || $('checkSeminar').hidden) return;
   sending = true;
   updateSharedButton();
-  $('submissionStatus').textContent = '同点の初期解で検算を確認中…';
-  try { showReceipt(await sendCandidate(baseline.get(513).deck)); }
+  $('submissionStatus').textContent = 'N='+checkSize+'の順列で検算を確認中…';
+  try { showReceipt(await sendCandidate(records.get(checkSize).deck)); }
   catch (error) { $('submissionStatus').textContent = error.message; }
   finally { sending = false; updateSharedButton(); }
 });
@@ -600,6 +608,8 @@ export async function initialize() {
   installTabs();
   const params = new URLSearchParams(globalThis.location?.search);
   const requested = Number(params.get('n'));
+  if (requested===512) checkSize=512;
+  $('checkSeminar').textContent='検算テスト（N='+checkSize+'の登録順列）';
   $('checkSeminar').hidden = params.get('check') !== '1';
   if (Number.isInteger(requested) && requested >= 1 && requested <= 1024) $('nInput').value = String(requested);
   $('retryRecords').addEventListener('click', () => void refreshRecords());

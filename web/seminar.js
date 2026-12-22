@@ -1,5 +1,5 @@
-import { generateDeck, validateDeck, MAX_CARDS } from './simulation.js?v=seminar2';
-import { MAIN_MAX } from './records.js?v=seminar2';
+import { generateDeck, validateDeck, MAX_CARDS } from './simulation.js?v=ts1024';
+import { MAIN_MAX } from './records.js?v=ts1024';
 
 // Every seminar size starts independently at the identity permutation.
 export const seedScore = 0;

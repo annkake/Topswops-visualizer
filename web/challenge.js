@@ -1,5 +1,5 @@
 // Lazy load: reading shared records needs no third-party challenge or script.
-import { TURNSTILE_SITE_KEY } from './shared-config.js?v=seminar2';
+import { TURNSTILE_SITE_KEY } from './shared-config.js?v=ts1024';
 let loading;
 async function load(){
  if(globalThis.turnstile)return globalThis.turnstile;

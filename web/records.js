@@ -1,4 +1,4 @@
-import { MAIN_MAX, validateDeck, isFixedPoint } from './simulation.js?v=seminar2';
+import { MAIN_MAX, validateDeck, isFixedPoint } from './simulation.js?v=ts1024';
 
 export { MAIN_MAX };
 
@@ -6,7 +6,7 @@ export { MAIN_MAX };
 // Sources: https://oeis.org/A000375 and https://benchaffin.com/topswops/topswops.html
 export const EXACT_MAXIMA = Object.freeze([0, 1, 2, 4, 7, 10, 16, 22, 30, 38, 51, 65, 80, 101, 113, 139, 159, 191, 221, 249, 282]);
 
-export function parseRecords(text) {
+export function parseRecords(text, checkLift = true) {
   const table = new Map();
   for (const line of text.split(/\r?\n/u)) {
     if (!line.trim() || line.startsWith('#')) continue;
@@ -21,7 +21,7 @@ export function parseRecords(text) {
     table.set(n, Object.freeze({ score, deck: Object.freeze(deck) }));
   }
   if (table.size !== MAIN_MAX) throw new Error('記録ファイルに欠落があります。');
-  for (let n = 2; n <= MAIN_MAX; n++) {
+  if (checkLift) for (let n = 2; n <= MAIN_MAX; n++) {
     if (table.get(n).score < table.get(n - 1).score + 1) throw new Error('記録が持ち上げ下界と矛盾しています。');
   }
   return table;

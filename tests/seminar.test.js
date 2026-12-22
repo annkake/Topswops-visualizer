@@ -43,7 +43,7 @@ test('seminar posts and receipts stay on seminar server',async t=>{
   globalThis.document={getElementById:()=>({})};
   globalThis.turnstile={render(_,o){assert.equal(o.action,'topswops_seminar');o.callback('ok');return 1;},execute(){},remove(){}};
   globalThis.fetch=async(url,opt)=>{
-    assert.equal(new URL(url).origin,SEMINAR_API);
+    assert.ok(url.startsWith(SEMINAR_API+'/'));
     if(url.endsWith('/records'))return Response.json(data);
     if(opt.method==='POST')assert.deepEqual(JSON.parse(opt.body),{permutation:p,turnstile_token:'ok'});
     return Response.json({n:1024,id,state:'pending'});

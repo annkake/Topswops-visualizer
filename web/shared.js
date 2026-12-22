@@ -1,7 +1,7 @@
-import { parseRecords, EXACT_MAXIMA, MAIN_MAX } from './records.js?v=seminar2';
-import { MAX_CARDS, validateDeck } from './simulation.js?v=seminar2';
-import { API, SEMINAR_API, TURNSTILE_SITE_KEY } from './shared-config.js?v=seminar2';
-import { challengeToken } from './challenge.js?v=seminar2';
+import { parseRecords, EXACT_MAXIMA, MAIN_MAX } from './records.js?v=ts1024';
+import { MAX_CARDS, validateDeck } from './simulation.js?v=ts1024';
+import { API, SEMINAR_API, TURNSTILE_SITE_KEY } from './shared-config.js?v=ts1024';
+import { challengeToken } from './challenge.js?v=ts1024';
 
 async function call(path, data, api = API) {
   const controller = new AbortController();
@@ -14,7 +14,11 @@ async function call(path, data, api = API) {
     const response = await fetch(api + path, options);
     if (response.status === 429) throw new Error('利用上限に達しました。時間をおいて再試行してください。');
     if (response.status === 403) throw new Error('投稿が許可されませんでした。公開ページで再認証してください。');
-    if (!response.ok) throw new Error('共有APIの応答エラー（HTTP ' + response.status + '）');
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      const code = /^[A-Z_]{2,32}$/.test(body.error) ? body.error : 'UNKNOWN';
+      throw new Error('共有APIの応答エラー（HTTP ' + response.status + ' / ' + code + '）');
+    }
     return await response.json();
   } catch (error) {
     if (controller.signal.aborted || error instanceof TypeError)
@@ -31,7 +35,7 @@ function validateRows(rows) {
     validateDeck(permutation);
     return [n, score, permutation.join(' ')].join('\t');
   });
-  return parseRecords(lines.join('\n'));
+  return parseRecords(lines.join('\n'), false);
 }
 
 function checkCursor(cursor) {
@@ -111,6 +115,17 @@ export async function getReceipt(id, n = 0) {
   return result;
 }
 
-export function fetchSeminar() {
-  return call('/records', undefined, SEMINAR_API);
+let high;
+export async function fetchSeminar() {
+  if (high?.dataset) {
+    const p = await call('/updates?since=' + high.cursor + '&dataset=' + encodeURIComponent(high.dataset), undefined, SEMINAR_API);
+    if (!p.reset && p.cursor >= high.cursor && Array.isArray(p.updates)) {
+      const rows = new Map(high.records.map(x => [x.n, x]));
+      for (const x of p.updates) rows.set(x.n, x);
+      high = { ...high, ...p, records: [...rows.values()] };
+      return high;
+    }
+  }
+  high = await call('/records', undefined, SEMINAR_API);
+  return high;
 }
